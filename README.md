@@ -81,3 +81,22 @@ semitom, grau e oitava, trocar a figura e o ponto, transformar em pausa
 e vice-versa, ouvir a nota, trocar a armadura de clave (sem transpor),
 editar/excluir/adicionar dinâmicas, desfazer, zoom, título editável,
 salvamento automático e exportação MusicXML/MIDI.
+
+## GitHub Pages (tela do app no navegador)
+
+A pasta `docs/` é a versão estática do app (transcrever foto/PDF,
+edição, player com fermata 4×, estudo essencial e exportação),
+pronta para o GitHub Pages.
+
+**Como ativar:** no repositório, **Settings → Pages → Build and
+deployment → Deploy from a branch → Branch: `main`, pasta `/docs` →
+Save**. Em 1–2 minutos a tela abre em
+<https://kauanvitorino.github.io/transcricao-partitura/>.
+
+O Pages só serve a tela: quem transcreve é o motor (homr) rodando
+num servidor. Publique o motor no Hugging Face Spaces seguindo
+[`deploy/GUIA-PUBLICAR.md`](deploy/GUIA-PUBLICAR.md) e coloque o
+endereço do Space em [`docs/config.js`](docs/config.js)
+(`window.API_BASE`, sem barra no fim). Sem isso, a página abre e o
+exemplo do Hino 1 funciona (edição, player, estudo e exportação),
+mas transcrever foto/PDF mostra um aviso pedindo a configuração.
