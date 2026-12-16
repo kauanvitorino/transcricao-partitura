@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Transcrição de Partitura — versão de teste</title>
+<meta name="description" content="Transcreva uma foto ou PDF de partitura impressa, corrija as notas, ouça e estude.">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9D%84%9E%3C/text%3E%3C/svg%3E">
+</head>
+<body>
+
+<header class="topbar">
+  <button id="btn-hamburguer" class="hamburguer" aria-label="Abrir menu" aria-expanded="false">☰</button>
+  <span class="topbar-titulo">𝄞 Transcrição de Partitura</span>
+</header>
+<div id="veu" class="veu" hidden></div>
+
+<aside id="menu-lateral" class="menu-lateral">
+  <div class="marca">
+    <div class="marca-icone" aria-hidden="true">𝄞</div>
+    <div>
+      <div class="marca-nome">Transcrição<br>de Partitura</div>
+      <div class="marca-sub">versão de teste</div>
+    </div>
+  </div>
+  <nav class="menu-nav" aria-label="Páginas">
+    <button class="menu-item ativo" data-pagina="transcrever">📷&nbsp; Transcrever</button>
+    <button class="menu-item" data-pagina="minhas">🗂️&nbsp; Minhas transcrições</button>
+    <button class="menu-item" data-pagina="edicao">✏️&nbsp; Edição</button>
+    <button class="menu-item" data-pagina="estudo">🎻&nbsp; Estudo</button>
+  </nav>
+  <div class="menu-rodape">
+    <div class="servidor">
+      <span id="servidor-ponto" class="ponto ponto-cinza" aria-hidden="true"></span>
+      <span id="servidor-texto">Servidor: não verificado</span>
+    </div>
+    <button id="btn-verificar-servidor" class="btn btn-fantasma btn-pequeno">Verificar servidor</button>
+    <p class="menu-nota">Suas transcrições ficam salvas neste navegador (localStorage). Nada é enviado além da foto/PDF que você transcrever.</p>
+  </div>
+</aside>
+
+<main class="conteudo">
+
+  <!-- ======================= TRANSCREVER ======================= -->
+  <section id="pagina-transcrever" class="pagina ativa">
+    <h1>Transcrever partitura</h1>
+    <p class="subtitulo">Envie uma foto ou um PDF de partitura <strong>impressa</strong> e receba as notas editáveis.</p>
+
+    <div class="aviso">
+      <strong>Antes de enviar:</strong> funciona com partitura impressa (não manuscrita), foto reta, bem iluminada,
+      sem sombra e com a página inteira no enquadramento. A transcrição leva <strong>1–2 minutos por página</strong>
+      e quase sempre precisa de correção manual na página de Edição — confira nota a nota.
+    </div>
+
+    <div id="zona-soltar" class="zona-soltar" tabindex="0" role="button"
+         aria-label="Arraste uma foto ou PDF, ou clique para selecionar">
+      <div class="zona-icone" aria-hidden="true">🎼</div>
+      <p><strong>Arraste e solte</strong> uma foto ou PDF aqui</p>
+      <p class="zona-dica">ou clique para selecionar · ou cole uma imagem com <kbd>Ctrl</kbd>+<kbd>V</kbd></p>
+      <input type="file" id="input-arquivo" accept="image/*,.pdf,application/pdf" hidden>
+    </div>
+
+    <div class="linha-botoes">
+      <button id="btn-exemplo" class="btn btn-secundario">▶ Abrir exemplo (Hino 1) — sem servidor</button>
+    </div>
+    <p class="dica">O exemplo já vem transcrito: serve para testar edição, player, estudo e exportação mesmo sem o servidor de transcrição no ar.</p>
+
+    <div id="area-foto" class="cartao" hidden>
+      <h2>Foto selecionada</h2>
+      <img id="foto-preview" class="foto-preview" alt="Pré-visualização da foto enviada">
+      <p id="foto-info" class="dica"></p>
+      <div class="linha-botoes">
+        <button id="btn-transcrever-foto" class="btn btn-primario">Transcrever foto</button>
+        <button id="btn-limpar-foto" class="btn btn-fantasma">Remover</button>
+      </div>
+    </div>
+
+    <div id="area-pdf" class="cartao" hidden>
+      <h2>PDF selecionado</h2>
+      <p id="pdf-info" class="dica"></p>
+      <p class="dica">Marque as páginas que quer transcrever (máximo <strong>10</strong> por vez). Cada página leva 1–2 minutos.</p>
+      <div id="pdf-miniaturas" class="pdf-miniaturas"></div>
+      <div class="linha-botoes">
+        <button id="btn-transcrever-pdf" class="btn btn-primario">Transcrever páginas selecionadas</button>
+        <button id="btn-limpar-pdf" class="btn btn-fantasma">Remover PDF</button>
+      </div>
+    </div>
+
+    <div id="area-progresso" class="cartao" hidden>
+      <p id="progresso-texto" class="progresso-texto">Transcrevendo…</p>
+      <div class="barra-progresso"><div id="progresso-barra" class="barra-progresso-preenchimento"></div></div>
+      <p class="dica">Não feche esta aba enquanto transcreve.</p>
+    </div>
+
+    <p id="msg-transcrever" class="msg" role="status" aria-live="polite"></p>
+  </section>
+
+  <!-- ======================= MINHAS TRANSCRIÇÕES ======================= -->
+  <section id="pagina-minhas" class="pagina">
+    <h1>Minhas transcrições</h1>
+    <p class="subtitulo">Salvas neste navegador. Abrir uma transcrição leva você para a Edição.</p>
+    <input type="search" id="busca-transcricoes" class="campo-busca" placeholder="Buscar pelo título…" aria-label="Buscar transcrições">
+    <div id="lista-transcricoes" class="lista-transcricoes"></div>
+    <p id="minhas-vazio" class="vazio" hidden>Nenhuma transcrição ainda. Transcreva uma foto/PDF ou abra o exemplo na página Transcrever.</p>
+  </section>
+
+  <!-- ======================= EDIÇÃO ======================= -->
+  <section id="pagina-edicao" class="pagina">
+    <div class="cabecalho-pagina">
+      <div>
+        <h1 id="edicao-titulo">Edição</h1>
+        <p id="edicao-origem" class="subtitulo"></p>
+      </div>
+      <div class="linha-botoes">
+        <button id="btn-exportar-musicxml" class="btn btn-secundario">Exportar MusicXML</button>
+        <button id="btn-exportar-midi" class="btn btn-secundario">Exportar MIDI</button>
+      </div>
+    </div>
+
+    <div id="edicao-vazio" class="vazio">
+      Nenhuma partitura aberta. Vá em <strong>Transcrever</strong> e envie uma foto/PDF, abra o exemplo,
+      ou escolha uma em <strong>Minhas transcrições</strong>.
+    </div>
+
+    <div id="edicao-conteudo" hidden>
+      <div class="player cartao">
+        <div class="player-controles">
+          <button id="btn-play" class="btn btn-primario btn-redondo" aria-label="Tocar ou pausar">▶</button>
+          <button id="btn-parar" class="btn btn-secundario btn-redondo" aria-label="Parar">⏹</button>
+          <label class="player-bpm">Andamento
+            <input type="range" id="bpm-range" min="30" max="200" step="1" value="80">
+            <input type="number" id="bpm-numero" min="30" max="200" step="1" value="80"> bpm
+          </label>
+          <span id="player-progresso-texto" class="player-progresso-texto">0:00 / 0:00</span>
+        </div>
+        <div class="barra-progresso"><div id="player-barra" class="barra-progresso-preenchimento"></div></div>
+        <div class="player-vozes">
+          <span class="dica">Vozes (desmarque para silenciar):</span>
+          <span id="player-vozes"></span>
+        </div>
+        <p class="dica">Cada nota soa exatamente o seu valor no andamento escolhido. Nota com fermata dura <strong>4× o valor</strong> (valor + 3×) e segura todas as vozes juntas.</p>
+      </div>
+
+      <p id="msg-edicao" class="msg" role="status" aria-live="polite"></p>
+      <p id="aviso-mapeamento" class="aviso aviso-pequeno" hidden>
+        Não foi possível casar com segurança o clique na partitura com as notas (a contagem de notas desenhadas
+        difere da do arquivo). Use as setas <kbd>←</kbd> <kbd>→</kbd> para navegar entre as notas e editar pelo painel.
+      </p>
+
+      <div class="edicao-layout">
+        <aside class="painel-edicao cartao" aria-label="Painel de edição da nota">
+          <h2>Nota selecionada</h2>
+          <p id="nota-info" class="nota-info">Clique numa nota da partitura ou use ← →.</p>
+
+          <h3>Altura</h3>
+          <div class="grade-botoes">
+            <button class="btn btn-secundario" data-acao="semitom-acima" title="Seta para cima">↑ semitom</button>
+            <button class="btn btn-secundario" data-acao="semitom-abaixo" title="Seta para baixo">↓ semitom</button>
+            <button class="btn btn-secundario" data-acao="grau-acima" title="Tecla +">+ grau</button>
+            <button class="btn btn-secundario" data-acao="grau-abaixo" title="Tecla −">− grau</button>
+            <button class="btn btn-secundario" data-acao="oitava-acima" title="Shift + seta para cima">↑ oitava</button>
+            <button class="btn btn-secundario" data-acao="oitava-abaixo" title="Shift + seta para baixo">↓ oitava</button>
+          </div>
+          <p class="dica">Intervalo: teclas <kbd>2</kbd>–<kbd>9</kbd> sobem (2ª a 9ª), com <kbd>Shift</kbd> descem.</p>
+
+          <h3>Figura</h3>
+          <p id="figura-info" class="figura-info">—</p>
+          <div class="grade-botoes">
+            <button class="btn btn-secundario" data-acao="figura-maior" title="Tecla ]">] figura maior</button>
+            <button class="btn btn-secundario" data-acao="figura-menor" title="Tecla [">[ figura menor</button>
+            <button class="btn btn-secundario" data-acao="ponto" title="Tecla .">. ponto</button>
+            <button class="btn btn-secundario" data-acao="pausa" title="Tecla R">R pausa/nota</button>
+          </div>
+          <p class="dica">Mudar a figura não rebalanceia o compasso: se o compasso ficar com tempo sobrando ou faltando, ajuste as outras notas.</p>
+
+          <div class="grade-botoes">
+            <button class="btn btn-primario" data-acao="ouvir" title="Enter">🔊 Ouvir nota</button>
+            <button class="btn btn-secundario" data-acao="desfazer" title="Ctrl+Z">↩ Desfazer</button>
+          </div>
+
+          <h3>Armadura de clave</h3>
+          <label class="campo-rotulo">Tonalidade (vale para a partitura toda; não muda as alturas das notas)
+            <select id="sel-armadura"></select>
+          </label>
+
+          <h3>Dinâmica do compasso</h3>
+          <label class="campo-rotulo">Dinâmica na parte/compasso da nota selecionada
+            <select id="sel-dinamica">
+              <option value="">— nenhuma / remover —</option>
+              <option value="pp">pp</option><option value="p">p</option>
+              <option value="mp">mp</option><option value="mf">mf</option>
+              <option value="f">f</option><option value="ff">ff</option>
+            </select>
+          </label>
+          <button id="btn-aplicar-dinamica" class="btn btn-secundario">Aplicar dinâmica</button>
+
+          <details class="atalhos">
+            <summary>Atalhos de teclado</summary>
+            <ul>
+              <li><kbd>↑</kbd>/<kbd>↓</kbd> semitom (<kbd>Shift</kbd> = oitava)</li>
+              <li><kbd>+</kbd>/<kbd>−</kbd> grau da escala</li>
+              <li><kbd>2</kbd>–<kbd>9</kbd> intervalo acima (<kbd>Shift</kbd> = abaixo)</li>
+              <li><kbd>←</kbd>/<kbd>→</kbd> nota anterior/seguinte</li>
+              <li><kbd>[</kbd> <kbd>]</kbd> figura menor/maior · <kbd>.</kbd> ponto</li>
+              <li><kbd>R</kbd> pausa/nota · <kbd>Enter</kbd> ouvir nota</li>
+              <li><kbd>Espaço</kbd> tocar/pausar · <kbd>Ctrl</kbd>+<kbd>Z</kbd> desfazer</li>
+            </ul>
+          </details>
+          <p class="dica">Limites desta versão: não dá para inserir/apagar notas nem compassos, mudar a fórmula de compasso
+          ou a clave; armadura e dinâmica são editáveis como acima. As edições salvam automaticamente neste navegador.</p>
+        </aside>
+
+        <div class="partitura-caixa cartao">
+          <div id="partitura-edicao" class="partitura"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= ESTUDO ======================= -->
+  <section id="pagina-estudo" class="pagina">
+    <h1>Estudo</h1>
+    <p class="subtitulo" id="estudo-titulo">Abra uma transcrição para estudar.</p>
+
+    <div id="estudo-vazio" class="vazio">
+      Nenhuma partitura aberta. Abra o exemplo ou uma transcrição sua e volte aqui.
+    </div>
+
+    <div id="estudo-conteudo" hidden>
+      <div class="partitura-caixa cartao">
+        <div id="partitura-estudo" class="partitura"></div>
+        <p class="dica">Clique numa nota para marcar o compasso inicial do trecho.</p>
+      </div>
+
+      <div class="grade-cartoes">
+        <div class="cartao">
+          <h2>Loop de trecho</h2>
+          <div class="campos-linha">
+            <label>Compasso inicial <input type="number" id="loop-inicio" min="1" value="1"></label>
+            <label>Compasso final <input type="number" id="loop-fim" min="1" value="4"></label>
+          </div>
+          <label class="campo-check"><input type="checkbox" id="loop-metronomo" checked> Metrônomo (som e luz)</label>
+          <p class="dica">A entrada tem contagem de 1 compasso antes de cada repetição.</p>
+          <h3>Andamento progressivo</h3>
+          <div class="campos-linha">
+            <label>bpm inicial <input type="number" id="loop-bpm-inicial" min="30" max="200" value="60"></label>
+            <label>bpm alvo <input type="number" id="loop-bpm-alvo" min="30" max="200" value="80"></label>
+            <label>+ bpm/repetição <input type="number" id="loop-bpm-incremento" min="0" max="20" value="2"></label>
+          </div>
+          <div class="linha-botoes">
+            <button id="btn-loop-iniciar" class="btn btn-primario">▶ Iniciar loop</button>
+            <button id="btn-loop-parar" class="btn btn-secundario" disabled>⏹ Parar</button>
+            <span id="metronomo-luz" class="metronomo-luz" aria-hidden="true"></span>
+          </div>
+          <p id="loop-status" class="msg" role="status" aria-live="polite"></p>
+        </div>
+
+        <div class="cartao">
+          <h2>Drone de afinação</h2>
+          <p class="dica" id="drone-info">Tônica e quinta da tonalidade da partitura, para tocar junto.</p>
+          <div class="linha-botoes">
+            <button id="btn-drone-tonica" class="btn btn-secundario" aria-pressed="false">Tônica</button>
+            <button id="btn-drone-quinta" class="btn btn-secundario" aria-pressed="false">Quinta</button>
+          </div>
+          <h2>Afinador — cordas soltas</h2>
+          <p class="dica">Tons de referência do violino. Toque a corda junto e ajuste até sumir o batimento.</p>
+          <div class="linha-botoes" id="afinador-botoes">
+            <button class="btn btn-secundario" data-corda="43">Sol</button>
+            <button class="btn btn-secundario" data-corda="50">Ré</button>
+            <button class="btn btn-secundario" data-corda="57">Lá</button>
+            <button class="btn btn-secundario" data-corda="64">Mi</button>
+          </div>
+        </div>
+
+        <div class="cartao">
+          <h2>Transposição</h2>
+          <p class="dica">Sobe/desce a partitura inteira de semitom em semitom (a armadura acompanha). Vale também para Edição, player e exportação.</p>
+          <div class="linha-botoes">
+            <button id="btn-transpor-abaixo" class="btn btn-secundario">− semitom</button>
+            <span id="transposicao-info" class="transposicao-info">original</span>
+            <button id="btn-transpor-acima" class="btn btn-secundario">+ semitom</button>
+          </div>
+          <button id="btn-transpor-original" class="btn btn-fantasma" disabled>Voltar ao original</button>
+        </div>
+
+        <div class="cartao">
+          <h2>O que esta versão de teste não tem</h2>
+          <ul class="lista-limites">
+            <li>Diário de estudo</li>
+            <li>Gravação pelo microfone e comparação com a partitura</li>
+            <li>Marcações de dedilhado, arcada e respiração</li>
+            <li>Destaque de uma voz isolada (use silenciar voz na Edição)</li>
+          </ul>
+          <p class="dica">Esses recursos existem na versão completa; aqui ficam de fora para a versão compartilhável ser leve.</p>
+        </div>
+      </div>
+      <p id="msg-estudo" class="msg" role="status" aria-live="polite"></p>
+    </div>
+  </section>
+
+</main>
+
+<script src="https://www.verovio.org/javascript/latest/verovio-toolkit-wasm.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

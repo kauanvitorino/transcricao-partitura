@@ -1,0 +1,6 @@
+venv/
+venv-homr/
+tmp/
+teste/
+__pycache__/
+*.pyc

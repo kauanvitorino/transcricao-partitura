@@ -1,0 +1,7 @@
+# Alternativa: frontend no Netlify, motor no Hugging Face.
+# Antes de publicar assim, edite API_BASE no topo do app.js para o
+# endereço do Space do motor (ex.: https://SEU-USUARIO-transcricao.hf.space).
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

@@ -1,0 +1,8 @@
+{
+  "description": "Aplicativo de transcrição de partitura por foto: envia a foto, a inteligência transcreve e a partitura abre editável para corrigir notas, figuras, tonalidade e dinâmicas.",
+  "entry": "client/dist/index.html",
+  "name": "Transcrição de Partitura",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "transcricao-de-partitura"
+}
