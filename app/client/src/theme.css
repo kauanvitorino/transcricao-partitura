@@ -94,6 +94,11 @@
 .folha g.rest {
   cursor: pointer;
 }
+/* nota selecionada no modo Editar: arrastar na vertical move a altura */
+.folha g.nota-arrastavel {
+  cursor: ns-resize;
+  touch-action: none;
+}
 .folha g.note path,
 .folha g.note use,
 .folha g.rest path,
@@ -127,7 +132,8 @@
   cursor: pointer;
 }
 .folha g.sinal-clicavel:hover path:not(.sinal-alvo),
-.folha g.sinal-clicavel:hover use {
+.folha g.sinal-clicavel:hover use,
+.folha g.sinal-clicavel:hover text {
   fill: #9a6b1e;
 }
 .folha g.sinal-selecionado {
@@ -135,6 +141,7 @@
 }
 .folha g.sinal-selecionado path:not(.sinal-alvo),
 .folha g.sinal-selecionado use,
+.folha g.sinal-selecionado text,
 .folha g.sinal-selecionado ellipse {
   fill: #b3261e !important;
   stroke: #b3261e;

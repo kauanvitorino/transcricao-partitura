@@ -97,6 +97,222 @@ function normalizarMusicxml(musicxml: string): string {
 }
 
 /**
+ * Arcada de ponta-cabeça na saída do motor (caso Marcha Imperial,
+ * 18/12/2026): a arcada para cima ∨ impressa acima da haste volta
+ * do homr como trinado (tr.), staccatissimo (cunhazinha ∨) ou
+ * marcato ∧ — este último sempre junto do acento > verdadeiro
+ * embaixo, formando um "acento duplo" que não existe na escrita.
+ * A conferência visual do agente (instruções do motor) é quem
+ * acerta arcada por arcada contra o impresso, incluindo arco para
+ * baixo ⊓ e arcada que o motor nem viu; esta rede determinística
+ * só converte o que a própria saída denuncia, para a importação
+ * não depender só do agente:
+ * - strong-accent + accent na mesma nota vira up-bow acima da
+ *   haste e o acento > fica (marcato verdadeiro, sozinho, fica);
+ * - trill-mark/staccatissimo só viram up-bow quando a assinatura
+ *   da confusão está presente em força (≥3 acentos duplos e ≥8
+ *   sinais candidatos): trinado/staccatissimo de verdade, numa
+ *   partitura sem essa assinatura, não é tocado.
+ * Acento > nunca é removido aqui. Nota que já tem arcada não
+ * ganha segunda. Só roda na conclusão da transcrição (foto/PDF),
+ * nunca ao salvar edição do usuário.
+ */
+function corrigirArcadasDePontaCabeca(musicxml: string): string {
+  const notas = musicxml.match(/<note>[\s\S]*?<\/note>/g) ?? [];
+  const tem = (nota: string, tag: string) =>
+    new RegExp(`<${tag}(\\s|>|/>)`).test(nota);
+  let acentosDuplos = 0;
+  let candidatos = 0;
+  for (const nota of notas) {
+    const duplo = tem(nota, "accent") && tem(nota, "strong-accent");
+    if (duplo) acentosDuplos += 1;
+    if (duplo || tem(nota, "trill-mark") || tem(nota, "staccatissimo")) {
+      candidatos += 1;
+    }
+  }
+  const assinatura = acentosDuplos >= 3 && candidatos >= 8;
+  if (acentosDuplos === 0) return musicxml;
+  const removerTag = (nota: string, tag: string) =>
+    nota
+      .replace(new RegExp(`<${tag}(\\s[^>]*)?/>`, "g"), "")
+      .replace(new RegExp(`<${tag}(\\s[^>]*)?>[\\s\\S]*?</${tag}>`, "g"), "");
+  return musicxml.replace(/<note>[\s\S]*?<\/note>/g, (notaOriginal) => {
+    let nota = notaOriginal;
+    const duplo = tem(nota, "accent") && tem(nota, "strong-accent");
+    const falsoTrinado = assinatura && tem(nota, "trill-mark");
+    const falsoStaccatissimo = assinatura && tem(nota, "staccatissimo");
+    if (!duplo && !falsoTrinado && !falsoStaccatissimo) return nota;
+    if (duplo) nota = removerTag(nota, "strong-accent");
+    if (falsoTrinado) nota = removerTag(nota, "trill-mark");
+    if (falsoStaccatissimo) nota = removerTag(nota, "staccatissimo");
+    if (!tem(nota, "up-bow") && !tem(nota, "down-bow")) {
+      const arcada = `<up-bow placement="above"/>`;
+      if (nota.includes("</articulations>")) {
+        nota = nota.replace("</articulations>", `${arcada}</articulations>`);
+      } else if (nota.includes("</notations>")) {
+        nota = nota.replace(
+          "</notations>",
+          `<articulations>${arcada}</articulations></notations>`,
+        );
+      } else {
+        nota = nota.replace(
+          "</note>",
+          `<notations><articulations>${arcada}</articulations></notations></note>`,
+        );
+      }
+    }
+    // recipientes que ficaram vazios depois da conversão saem
+    nota = nota
+      .replace(/<ornaments>\s*<\/ornaments>/g, "")
+      .replace(/<articulations>\s*<\/articulations>/g, "")
+      .replace(/<notations>\s*<\/notations>/g, "");
+    return nota;
+  });
+}
+
+/** Remove uma tag (auto-fechada ou com conteúdo) de dentro da nota. */
+function removerTagDaNota(nota: string, tag: string): string {
+  return nota
+    .replace(new RegExp(`<${tag}(\\s[^>]*)?/>`, "g"), "")
+    .replace(new RegExp(`<${tag}(\\s[^>]*)?>[\\s\\S]*?</${tag}>`, "g"), "");
+}
+
+/** Acrescenta articulação à nota, criando notations/articulations se faltar. */
+function adicionarArticulacao(nota: string, trecho: string): string {
+  if (nota.includes("</articulations>")) {
+    return nota.replace("</articulations>", `${trecho}</articulations>`);
+  }
+  if (nota.includes("</notations>")) {
+    return nota.replace(
+      "</notations>",
+      `<articulations>${trecho}</articulations></notations>`,
+    );
+  }
+  return nota.replace(
+    "</note>",
+    `<notations><articulations>${trecho}</articulations></notations></note>`,
+  );
+}
+
+type SinalMapa = ["U" | "D" | "-", boolean] | null;
+
+/**
+ * Aplica o mapa de arcadas/acentos conferido contra o impresso
+ * (compasso → sinal por nota: U = ∨, D = ⊓, "-" = sem arcada,
+ * segundo item = acento >, null = pausa/sem sinal) sobre um
+ * MusicXML já transcrito, sem tocar em altura, valor ou dinâmica.
+ * É o caminho para substituir uma importação errada pela versão
+ * reimportada e verificada sem embutir a partitura no código: as
+ * notas vêm da transcrição guardada e só os sinais são refeitos.
+ * Saltos e casas pedidos só entram se ainda não estiverem lá;
+ * vírgula de respiração duplicada na primeira nota do compasso
+ * seguinte sai (a do fim da frase fica).
+ */
+function aplicarMapaDeArcadas(
+  musicxml: string,
+  mapa: Record<string, SinalMapa[]>,
+  casas: { compasso: number; numero: string }[],
+  saltos: { compasso: number; tipo: string; texto?: string }[],
+): string {
+  const somDoSalto: Record<string, [string, string]> = {
+    segno: ["segno", "segno"],
+    coda: ["coda", "coda"],
+    tocoda: ["tocoda", "coda"],
+    dalsegno: ["dalsegno", "segno"],
+    dacapo: ["dacapo", "yes"],
+    fine: ["fine", "yes"],
+  };
+  let numeroCompasso = 0;
+  let respiroNoFimAnterior = false;
+  return musicxml.replace(
+    /<measure\b[^>]*>[\s\S]*?<\/measure>/g,
+    (compassoOriginal) => {
+      numeroCompasso += 1;
+      const mi = numeroCompasso;
+      let compasso = compassoOriginal;
+      const padrao = mapa[String(mi)];
+      const notasOriginais = compasso.match(/<note>[\s\S]*?<\/note>/g) ?? [];
+      const ultimaOriginal = notasOriginais[notasOriginais.length - 1] ?? "";
+      const respiroNoFim = /<breath-mark(\s|>|\/>)/.test(ultimaOriginal);
+      if (padrao) {
+        let indiceNota = 0;
+        compasso = compasso.replace(/<note>[\s\S]*?<\/note>/g, (notaOriginal) => {
+          const spec = padrao[indiceNota];
+          const primeira = indiceNota === 0;
+          indiceNota += 1;
+          let nota = notaOriginal;
+          for (const tag of [
+            "accent",
+            "strong-accent",
+            "staccatissimo",
+            "trill-mark",
+            "up-bow",
+            "down-bow",
+          ]) {
+            nota = removerTagDaNota(nota, tag);
+          }
+          if (primeira && respiroNoFimAnterior) {
+            nota = removerTagDaNota(nota, "breath-mark");
+          }
+          nota = nota
+            .replace(/<ornaments>\s*<\/ornaments>/g, "")
+            .replace(/<articulations>\s*<\/articulations>/g, "")
+            .replace(/<notations>\s*<\/notations>/g, "");
+          if (!spec) return nota;
+          const [arcada, acento] = spec;
+          let trecho = "";
+          if (arcada === "U") trecho += `<up-bow placement="above"/>`;
+          if (arcada === "D") trecho += `<down-bow placement="above"/>`;
+          if (acento) trecho += `<accent/>`;
+          return trecho ? adicionarArticulacao(nota, trecho) : nota;
+        });
+      }
+      for (const casa of casas) {
+        if (casa.compasso !== mi) continue;
+        if (new RegExp(`<ending[^>]*number="${casa.numero}"`).test(compasso)) {
+          continue;
+        }
+        const abertura = compasso.match(/^<measure\b[^>]*>/)?.[0] ?? "";
+        compasso =
+          abertura +
+          `<barline location="left"><ending number="${casa.numero}" type="start">${casa.numero}.</ending></barline>` +
+          compasso.slice(abertura.length);
+        const tipoFecha = casa.numero === "1" ? "stop" : "discontinue";
+        const fecha = `<ending number="${casa.numero}" type="${tipoFecha}">${casa.numero}.</ending>`;
+        if (/<barline location="right">[\s\S]*?<\/barline>/.test(compasso)) {
+          compasso = compasso.replace(
+            /(<barline location="right">[\s\S]*?)(<\/barline>)/,
+            `$1${fecha}$2`,
+          );
+        } else {
+          compasso = compasso.replace(
+            "</measure>",
+            `<barline location="right">${fecha}</barline></measure>`,
+          );
+        }
+      }
+      for (const salto of saltos) {
+        if (salto.compasso !== mi) continue;
+        const som = somDoSalto[salto.tipo];
+        if (!som) continue;
+        if (musicxml.includes(`${som[0]}="${som[1]}"`)) continue;
+        const miolo =
+          salto.tipo === "segno" || salto.tipo === "coda"
+            ? `<${salto.tipo}/>`
+            : `<words font-style="italic" font-weight="bold">${salto.texto ?? ""}</words>`;
+        const direcao =
+          `<direction placement="above" id="salto-${salto.tipo}">` +
+          `<direction-type>${miolo}</direction-type>` +
+          `<sound ${som[0]}="${som[1]}"/></direction>`;
+        compasso = compasso.replace("<note>", `${direcao}<note>`);
+      }
+      respiroNoFimAnterior = respiroNoFim;
+      return compasso;
+    },
+  );
+}
+
+/**
  * Metadados persistentes da cópia do Hinário 5 (autor, BPM/faixa,
  * tonalidade, ocasião, expressão), para a Edição e o Estudo mostrarem
  * sempre — abrindo da biblioteca ou de Minhas transcrições.
@@ -403,6 +619,31 @@ function tituloDoXml(musicxml: string, fallback: string): string {
   return titulo && titulo.length > 0 ? titulo : fallback;
 }
 
+
+/**
+ * Conferência visual depois do motor: o homr não lê sinais de
+ * salto (segno/coda/To Coda/D.S./D.C./Fine) e lê arcada de
+ * ponta-cabeça (caso Marcha Imperial, 18/12/2026: ∨ impresso
+ * acima da haste voltou como trinado tr., staccatissimo ∨ e
+ * marcato ∧ junto do acento > verdadeiro embaixo; ⊓ voltou só
+ * como acento e parte das arcadas nem voltou). O agente olha a
+ * imagem e acerta, contra o impresso, só os saltos e as
+ * arcadas/acentos claramente legíveis — sem tocar em altura,
+ * valor, pausa ou dinâmica. A rede determinística
+ * corrigirArcadasDePontaCabeca cobre a assinatura óbvia se algo
+ * escapar; sinal ilegível fica como o motor leu, sem chute.
+ */
+function conferenciaSaltosEArcadas(
+  imagemTmp: string,
+  saidaTmp: string,
+): string {
+  return [
+    `CONFERÊNCIA DE SALTOS E ARCADAS (antes de concluir): abra a imagem temporária ${imagemTmp} com a ferramenta de leitura de imagem (recorte/amplie sistemas densos se precisar) e confira o impresso contra o arquivo ${saidaTmp}, editando-o com um script (Python + xml.etree, preservando os comentários imgpos). Conte os compassos do MusicXML na ordem e localize cada sinal contando os compassos impressos sistema a sistema (os comentários <!-- imgpos: x, y --> das notas dizem a linha e a posição de cada nota).`,
+    `SALTOS: o motor não lê segno 𝄋, seção CODA com 𝄌, "To Coda", "D.S. al Coda"/"D.S. al Fine"/"D.S.", "D.C. al Coda"/"D.C. al Fine"/"D.C." nem "Fine". Os claramente legíveis entram como <direction placement="above" id="salto-<tipo>"> antes da primeira nota do compasso do sinal, com <direction-type> contendo <segno/> ou <coda/> (segno/coda) ou <words font-style="italic" font-weight="bold"> com o texto impresso, e <sound> com o atributo certo: segno="segno", coda="coda", dalsegno="segno" (D.S.), dacapo="yes" (D.C.), tocoda="coda" (só To Coda, no compasso da primeira nota DEPOIS do sinal impresso), fine="yes" (só Fine). Confira também as casas 1ª/2ª vez: casa impressa que o motor não trouxe entra como <ending number="N" type="start">N.</ending> na barline esquerda do compasso dela e type="stop" (casa 1) ou "discontinue" (demais) na direita do último compasso dela, sem remover ritornelo nenhum.`,
+    `ARCADAS E ACENTOS: se o impresso tem arcadas de cordas — ⊓ arco para baixo (colchete) e ∨ arco para cima (V aberto), sempre acima da haste/cabeça — acerte nota a nota, compasso a compasso: cada nota fica com a arcada impressa dela (<down-bow placement="above"/> ou <up-bow placement="above"/> dentro de <notations><articulations>), ou nenhuma se o impresso não marca; e com acento <accent/> (sem placement, para desenhar do lado da cabeça: embaixo com haste para cima, em cima com haste para baixo) só onde o impresso tem > do lado da cabeça. O motor confunde: ∨ volta como <trill-mark/> (desenha tr.), <staccatissimo/> (cunhazinha ∨) ou <strong-accent/> (∧) junto do acento verdadeiro; ⊓ volta muitas vezes só como <accent/>; e há arcada que ele nem vê. Esses sinais falsos saem e viram a arcada impressa; acento > verdadeiro fica, e acento que falta onde o impresso tem > entra. Marcato ∧, trinado tr. ou staccatissimo de verdade — impressos como tais, sem arcada naquela nota — ficam como estão: quem decide é o desenho impresso, não a tag do motor. Vírgula de respiração fica onde está (sem duplicar na nota seguinte). Não altere altura, valor, pausa, ligadura, barra (fora casa que falta) nem dinâmica.`,
+    `FECHO: valide o XML bem-formado e conte antes de concluir — nº de ⊓/∨ impressos = down-bow/up-bow no arquivo, nº de > impressos = accent, e nenhum trill-mark/strong-accent/staccatissimo sobrando sem correspondente impresso. Sinal que não der para ler com certeza fica como o motor leu (o usuário arruma no editor); nunca chute arcada, acento ou salto. Se não houver salto nem arcada no impresso, não mexa no MusicXML.`,
+  ].join("\n");
+}
 function instrucoesMotor(
   trabalhoId: number,
   blobKey: string,
@@ -414,14 +655,20 @@ function instrucoesMotor(
     `1. A foto enviada pelo usuário está guardada como blob temporário do aplicativo, chave "${blobKey}". Para localizar o arquivo: consulte o índice com sqlite3 ~/workspace/ts-spaces/transcricao-de-partitura/blobs/index.sqlite "SELECT object_id FROM blobs WHERE key='${blobKey}';" — o arquivo é ~/workspace/ts-spaces/transcricao-de-partitura/blobs/objects/<dois primeiros caracteres do object_id>/<object_id>. Copie esse arquivo para ~/workspace/omr-app/tmp/foto-trabalho-${trabalhoId}.${extensao}. Não exiba a foto, não a copie para nenhum outro lugar e não guarde cópias além dessa temporária.`,
     ``,
     `2. Rode o motor (leva de 1 a 2 minutos; aguarde terminar, sem interromper):`,
-    `~/workspace/omr-app/venv-homr/bin/python ~/workspace/omr-app/transcrever.py ~/workspace/omr-app/tmp/foto-trabalho-${trabalhoId}.${extensao} ~/workspace/omr-app/tmp/saida-trabalho-${trabalhoId}.musicxml --apagar`,
+    `~/workspace/omr-app/venv-homr/bin/python ~/workspace/omr-app/transcrever.py ~/workspace/omr-app/tmp/foto-trabalho-${trabalhoId}.${extensao} ~/workspace/omr-app/tmp/saida-trabalho-${trabalhoId}.musicxml`,
     `A saída é um JSON. Com o arquivo de saída informado, o JSON traz {"ok": true, "titulo": "...", "arquivo": "..."} sem o MusicXML no corpo.`,
+    ``,
+    `2b. Com ok true, faça a conferência de saltos e arcadas abaixo olhando a foto temporária; terminada a conferência (ou se ok for false), apague a foto temporária foto-trabalho-${trabalhoId}.${extensao} — ela não fica guardada.`,
+    conferenciaSaltosEArcadas(
+      `~/workspace/omr-app/tmp/foto-trabalho-${trabalhoId}.${extensao}`,
+      `~/workspace/omr-app/tmp/saida-trabalho-${trabalhoId}.musicxml`,
+    ),
     ``,
     `3. Se ok for true, chame a ação concluirTranscricao do aplicativo com os argumentos: {"trabalhoId": ${trabalhoId}, "ok": true, "titulo": <titulo do JSON>, "musicxmlBase64": {"$file": "/home/hatch/workspace/omr-app/tmp/saida-trabalho-${trabalhoId}.musicxml"}}. Passe o arquivo com $file exatamente assim, sem ler nem reescrever o MusicXML você mesmo. Depois da chamada, apague o arquivo saida-trabalho-${trabalhoId}.musicxml.`,
     ``,
     `4. Se ok for false, ou qualquer etapa falhar, chame concluirTranscricao com {"trabalhoId": ${trabalhoId}, "ok": false, "erro": "<mensagem curta e clara em português para o usuário>"}.`,
     ``,
-    `Não invente, não corrija e não complete notas: entregue exatamente o que o motor leu, incluindo <barline>, <repeat> e <ending> se o motor os trouxer (ritornelo e casas) — não remova nem acrescente barras. Se não conseguir localizar a foto nos blobs, conclua com ok false explicando isso no erro.`,
+    `Não invente, não corrija e não complete notas: entregue o que o motor leu, incluindo <barline>, <repeat> e <ending> se o motor os trouxer (ritornelo e casas) — não remova barras nem acrescente barra nova (casa impressa que falta é a exceção da conferência). As ÚNICAS exceções são os sinais de salto e as arcadas/acentos da conferência acima, quando claramente legíveis na foto. Se não conseguir localizar a foto nos blobs, conclua com ok false explicando isso no erro.`,
   ].join("\n");
 }
 
@@ -445,14 +692,20 @@ function instrucoesMotorPdf(
     `1. Localize o arquivo do blob da página: consulte o índice com sqlite3 ~/workspace/ts-spaces/transcricao-de-partitura/blobs/index.sqlite "SELECT object_id FROM blobs WHERE key='<chave do blob>';" — o arquivo é ~/workspace/ts-spaces/transcricao-de-partitura/blobs/objects/<dois primeiros caracteres do object_id>/<object_id>. Copie esse arquivo para ~/workspace/omr-app/tmp/pagina-pdf-${trabalhoId}-<ordem>.<extensão>. Não exiba as páginas, não as copie para nenhum outro lugar e não guarde cópias além dessa temporária.`,
     ``,
     `2. Rode o motor (leva de 1 a 2 minutos por página; aguarde terminar, sem interromper):`,
-    `~/workspace/omr-app/venv-homr/bin/python ~/workspace/omr-app/transcrever.py ~/workspace/omr-app/tmp/pagina-pdf-${trabalhoId}-<ordem>.<extensão> ~/workspace/omr-app/tmp/saida-pdf-${trabalhoId}-<ordem>.musicxml --apagar`,
+    `~/workspace/omr-app/venv-homr/bin/python ~/workspace/omr-app/transcrever.py ~/workspace/omr-app/tmp/pagina-pdf-${trabalhoId}-<ordem>.<extensão> ~/workspace/omr-app/tmp/saida-pdf-${trabalhoId}-<ordem>.musicxml`,
     `A saída é um JSON. Com o arquivo de saída informado, o JSON traz {"ok": true, "titulo": "...", "arquivo": "..."} sem o MusicXML no corpo.`,
+    ``,
+    `2b. Com ok true, faça a conferência de saltos e arcadas abaixo olhando a imagem temporária da página; terminada a conferência (ou se ok for false), apague a imagem temporária da página — ela não fica guardada. O compasso contado é o da página, não o da peça inteira.`,
+    conferenciaSaltosEArcadas(
+      `~/workspace/omr-app/tmp/pagina-pdf-${trabalhoId}-<ordem>.<extensão>`,
+      `~/workspace/omr-app/tmp/saida-pdf-${trabalhoId}-<ordem>.musicxml`,
+    ),
     ``,
     `3. Se ok for true, chame a ação concluirPaginaPdf do aplicativo com os argumentos: {"trabalhoId": ${trabalhoId}, "ordem": <ordem>, "ok": true, "titulo": <titulo do JSON>, "musicxmlBase64": {"$file": "/home/hatch/workspace/omr-app/tmp/saida-pdf-${trabalhoId}-<ordem>.musicxml"}}. Passe o arquivo com $file exatamente assim, sem ler nem reescrever o MusicXML você mesmo. Depois da chamada, apague o arquivo saida-pdf-${trabalhoId}-<ordem>.musicxml.`,
     ``,
     `4. Se ok for false, ou qualquer etapa da página falhar, chame concluirPaginaPdf com {"trabalhoId": ${trabalhoId}, "ordem": <ordem>, "ok": false, "erro": "<mensagem curta e clara em português para o usuário>"} e CONTINUE para a próxima página: uma página que falha não cancela as outras.`,
     ``,
-    `Chame concluirPaginaPdf uma vez para cada página da lista, mesmo em caso de erro, para o aplicativo mostrar o progresso e fechar o trabalho. Não invente, não corrija e não complete notas: entregue exatamente o que o motor leu em cada página, incluindo <barline>, <repeat> e <ending> se o motor os trouxer (ritornelo e casas) — não remova nem acrescente barras.`,
+    `Chame concluirPaginaPdf uma vez para cada página da lista, mesmo em caso de erro, para o aplicativo mostrar o progresso e fechar o trabalho. Não invente, não corrija e não complete notas: entregue o que o motor leu em cada página, incluindo <barline>, <repeat> e <ending> se o motor os trouxer (ritornelo e casas) — não remova barras nem acrescente barra nova (casa impressa que falta é a exceção da conferência). As ÚNICAS exceções são os sinais de salto e as arcadas/acentos da conferência acima, quando claramente legíveis na página.`,
   ].join("\n");
 }
 
@@ -747,11 +1000,13 @@ export const Actions = {
 
       let musicxml: string | null = null;
       if (args.ok && args.musicxmlTexto) {
-        musicxml = normalizarMusicxml(args.musicxmlTexto);
+        musicxml = corrigirArcadasDePontaCabeca(normalizarMusicxml(args.musicxmlTexto));
       } else if (args.ok && args.musicxmlBase64) {
         const binario = atob(args.musicxmlBase64);
         const bytes = Uint8Array.from(binario, (c) => c.charCodeAt(0));
-        musicxml = normalizarMusicxml(new TextDecoder("utf-8").decode(bytes));
+        musicxml = corrigirArcadasDePontaCabeca(
+          normalizarMusicxml(new TextDecoder("utf-8").decode(bytes)),
+        );
       }
 
       if (trabalho.blobKey) {
@@ -1016,11 +1271,13 @@ export const Actions = {
       if (pagina.status === "aguardando") {
         let musicxml: string | null = null;
         if (args.ok && args.musicxmlTexto) {
-          musicxml = normalizarMusicxml(args.musicxmlTexto);
+          musicxml = corrigirArcadasDePontaCabeca(normalizarMusicxml(args.musicxmlTexto));
         } else if (args.ok && args.musicxmlBase64) {
           const binario = atob(args.musicxmlBase64);
           const bytes = Uint8Array.from(binario, (c) => c.charCodeAt(0));
-          musicxml = normalizarMusicxml(new TextDecoder("utf-8").decode(bytes));
+          musicxml = corrigirArcadasDePontaCabeca(
+            normalizarMusicxml(new TextDecoder("utf-8").decode(bytes)),
+          );
         }
         if (pagina.blobKey) {
           await ctx.blobs.delete(pagina.blobKey).catch(() => undefined);
@@ -2536,6 +2793,121 @@ export const Actions = {
       if (!row) throw new Error("Não consegui restaurar o original.");
       ctx.invalidateQueries();
       return montarPartitura(ctx, row);
+    },
+  }),
+
+  substituirPartituraReimportada: defineAction({
+    description:
+      "Substitui uma transcrição errada pela versão reimportada e conferida contra o impresso: apaga a antiga (só se o id e o título conferirem) e salva a nova no lugar, sem duplicata sobrando. Se a nova já estiver salva igual, não cria outra.",
+    request: z.object({
+      excluirId: z.number().int().positive(),
+      titulo: z.string().trim().min(1).max(200),
+      // MusicXML reimportado pronto, OU mapa de arcadas conferido
+      // contra o impresso aplicado sobre a transcrição guardada
+      // (compasso -> [arcada U/D/-, acento] por nota, null = pausa).
+      musicxml: z.string().min(50).max(2_000_000).optional(),
+      mapaArcadas: z
+        .record(
+          z.string().regex(/^\d+$/),
+          z
+            .array(
+              z.union([
+                z.null(),
+                z.tuple([z.enum(["U", "D", "-"]), z.boolean()]),
+              ]),
+            )
+            .max(64),
+        )
+        .optional(),
+      casas: z
+        .array(
+          z.object({
+            compasso: z.number().int().positive(),
+            numero: z.string().trim().min(1).max(10),
+          }),
+        )
+        .max(10)
+        .optional(),
+      saltos: z
+        .array(
+          z.object({
+            compasso: z.number().int().positive(),
+            tipo: z.enum([
+              "segno",
+              "coda",
+              "tocoda",
+              "dalsegno",
+              "dacapo",
+              "fine",
+            ]),
+            texto: z.string().trim().max(60).optional(),
+          }),
+        )
+        .max(10)
+        .optional(),
+      origem: z.enum(["foto", "pdf", "importado"]).default("foto"),
+    }),
+    response: z.object({
+      id: z.number(),
+      excluiuAntiga: z.boolean(),
+      reaproveitado: z.boolean(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [antiga] = await db
+        .select()
+        .from(schema.partituras)
+        .where(eq(schema.partituras.id, args.excluirId))
+        .limit(1);
+      let musicxml: string;
+      if (args.musicxml) {
+        musicxml = normalizarMusicxml(args.musicxml);
+      } else if (args.mapaArcadas && antiga && antiga.titulo === args.titulo) {
+        musicxml = aplicarMapaDeArcadas(
+          normalizarMusicxml(antiga.musicxml),
+          args.mapaArcadas,
+          args.casas ?? [],
+          args.saltos ?? [],
+        );
+      } else {
+        throw new Error(
+          "Reimportação sem MusicXML nem mapa de arcadas sobre a peça guardada. Nada foi apagado nem salvo.",
+        );
+      }
+      if (!musicxml.includes("<score-partwise")) {
+        throw new Error(
+          "Não consegui ler o MusicXML da reimportação (arquivo inválido ou codificado). Nada foi apagado nem salvo.",
+        );
+      }
+      // Já substituída antes (mesma versão salva): não duplica.
+      const iguais = await db
+        .select()
+        .from(schema.partituras)
+        .where(eq(schema.partituras.titulo, args.titulo));
+      const jaSalva = iguais.find(
+        (p) => p.id !== args.excluirId && p.musicxml === musicxml,
+      );
+      if (jaSalva) {
+        return { id: jaSalva.id, excluiuAntiga: false, reaproveitado: true };
+      }
+      // A antiga só sai se for mesmo a peça combinada (id + título);
+      // id reaproveitado por outra peça nunca é apagado.
+      let excluiuAntiga = false;
+      let colecaoId: number | null = null;
+      if (antiga && antiga.titulo === args.titulo) {
+        colecaoId = antiga.colecaoId;
+        await db
+          .delete(schema.partituras)
+          .where(eq(schema.partituras.id, antiga.id));
+        excluiuAntiga = true;
+      }
+      const [row] = await db
+        .insert(schema.partituras)
+        .values({ titulo: args.titulo, musicxml, origem: args.origem, colecaoId })
+        .returning();
+      if (!row) throw new Error("Não consegui salvar a partitura reimportada.");
+      ctx.invalidateQueries();
+      return { id: row.id, excluiuAntiga, reaproveitado: false };
     },
   }),
 

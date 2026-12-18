@@ -44,6 +44,15 @@ export interface NotaInfo {
   acento: boolean;
   tenuto: boolean;
   marcato: boolean;
+  staccatissimo: boolean;
+  caesura: boolean;
+  /** apojatura (nota de graça): não conta tempo no compasso */
+  apojatura: boolean;
+  /** ornamento gravado (trill-mark, mordent, turn, tremolo…) */
+  ornamento: string | null;
+  arpejo: boolean;
+  /** dedilhado gravado (0 = corda solta, 1–4 dedos) */
+  dedilhado: string | null;
 }
 
 export interface DinamicaInfo {
@@ -57,9 +66,12 @@ export interface DinamicaInfo {
 /**
  * Regulador de dinâmica (hairpin < ou >): par de <direction> com
  * <wedge> na mesma parte — abertura numa ponta, ponta na outra.
- * No Hinário de Cordas ele mora na parte do Violino 2 com
- * placement="below", ou seja, desenhado entre a pauta da clave de
- * sol (Violino 2) e a pauta da clave de dó (Viola), como no livro.
+ * Ele mora na última parte, com placement="below": desenhado
+ * abaixo do último objeto do sistema, na mesma faixa da dinâmica
+ * e na frente dela (pedido do Kauan; dinâmica e regulador vão
+ * geralmente abaixo da pauta — referência UFMA, unidade 1B).
+ * Regulador antigo gravado noutra parte também é redesenhado
+ * nessa faixa; só o desenho muda, o arquivo guardado não.
  * refInicio/refFim são as notas selecionadas nas pontas (guardadas
  * no id das direções que este app cria; num arquivo de fora, a nota
  * vizinha da direção na parte do regulador).
@@ -84,6 +96,24 @@ export function chaveRegulador(reg: ReguladorInfo): string {
   return `${reg.parte}:${reg.compassoInicio}:${reg.direcaoInicio}:${reg.compassoFim}:${reg.direcaoFim}`;
 }
 
+/**
+ * Sinal de salto gravado na partitura (segno, coda, To Coda,
+ * D.S./D.C. al Coda/Fine, Fine): direction com words/segno/coda +
+ * sound. `posicao` é o tempo dentro do compasso onde ele mora
+ * (0 = começo do compasso; no fim, vale depois de tocar o compasso).
+ * O player segue esses sinais; o clique na folha seleciona o sinal.
+ */
+export interface SaltoInfo {
+  tipo: SaltoFerramenta;
+  parte: number;
+  compasso: number;
+  /** índice entre os <direction> do compasso */
+  direcao: number;
+  posicao: number;
+  /** nota vizinha (a seguinte à direção, ou a anterior) */
+  ref: NotaRef | null;
+}
+
 export interface PartituraInfo {
   titulo: string;
   nomesPartes: string[];
@@ -92,6 +122,7 @@ export interface PartituraInfo {
   fifths: number;
   dinamicas: DinamicaInfo[];
   reguladores: ReguladorInfo[];
+  saltos: SaltoInfo[];
   /** tempos por compasso (numerador/denominador) da primeira fórmula achada */
   formula: { numerador: number; denominador: number } | null;
 }
@@ -116,6 +147,10 @@ export const DINAMICAS = [
   "fff",
   "sfz",
   "fp",
+  "sf",
+  "sfp",
+  "rfz",
+  "fz",
 ];
 
 const NOME_PASSO: Record<string, string> = {
@@ -316,6 +351,61 @@ function fifthsDaParte(parte: Element): number {
   return 0;
 }
 
+/**
+ * Reconhece um sinal de salto numa <direction>: pelo id que este
+ * app grava ("salto-ds-coda"), pelo texto impresso ("D.S. al Coda",
+ * "To Coda", "CODA", "Fine"), pelo símbolo <segno>/<coda> ou, por
+ * último, pelos atributos de <sound> (dacapo/dalsegno/tocoda/fine).
+ * O texto manda sobre o símbolo: "To Coda" pode vir com <coda>
+ * junto e continua sendo o ponto de pular, não a seção Coda.
+ */
+function classificarSalto(direcao: Element): SaltoFerramenta | null {
+  const id = direcao.getAttribute("id") ?? "";
+  if (id.startsWith("salto-")) {
+    const tipo = id.slice("salto-".length) as SaltoFerramenta;
+    if (tipo in NOME_SALTO) return tipo;
+  }
+  const palavras = Array.from(direcao.getElementsByTagName("words"))
+    .map((w) => texto(w))
+    .join(" ")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z]/g, "");
+  const porTexto: Record<string, SaltoFerramenta> = {
+    segno: "segno",
+    coda: "coda",
+    tocoda: "to-coda",
+    fine: "fine",
+    dc: "dc",
+    dacapo: "dc",
+    dcalfine: "dc-fine",
+    dacapoalfine: "dc-fine",
+    dcalcoda: "dc-coda",
+    dacapoalcoda: "dc-coda",
+    dcalsegnoepoilacoda: "dc-segno-coda",
+    ds: "ds",
+    dalsegno: "ds",
+    dsalfine: "ds-fine",
+    dalsegnoalfine: "ds-fine",
+    dsalcoda: "ds-coda",
+    dalsegnoalcoda: "ds-coda",
+  };
+  const doTexto = porTexto[palavras];
+  if (doTexto) return doTexto;
+  if (direcao.getElementsByTagName("segno").length > 0) return "segno";
+  if (direcao.getElementsByTagName("coda").length > 0) return "coda";
+  const sound = direcao.getElementsByTagName("sound")[0];
+  if (!sound) return null;
+  if (sound.hasAttribute("dalsegno")) return "ds";
+  if (sound.hasAttribute("dacapo")) return "dc";
+  if (sound.hasAttribute("tocoda")) return "to-coda";
+  if (sound.hasAttribute("fine")) return "fine";
+  if (sound.hasAttribute("segno")) return "segno";
+  if (sound.hasAttribute("coda")) return "coda";
+  return null;
+}
+
 export function informacoes(doc: Document): PartituraInfo {
   const titulo =
     texto(doc.getElementsByTagName("work-title")[0]) ||
@@ -331,6 +421,7 @@ export function informacoes(doc: Document): PartituraInfo {
   const notas: NotaInfo[] = [];
   const dinamicas: DinamicaInfo[] = [];
   const reguladores: ReguladorInfo[] = [];
+  const saltos: SaltoInfo[] = [];
   let formula: PartituraInfo["formula"] = null;
 
   listaPartes.forEach((parte, pi) => {
@@ -378,6 +469,17 @@ export function informacoes(doc: Document): PartituraInfo {
         if (valor) {
           dinamicas.push({ parte: pi, compasso: mi, direcao: di, valor });
         }
+        const salto = classificarSalto(direcao);
+        if (salto) {
+          saltos.push({
+            tipo: salto,
+            parte: pi,
+            compasso: mi,
+            direcao: di,
+            posicao: posicoes.get(direcao) ?? 0,
+            ref: refVizinha(direcao),
+          });
+        }
         const wedge = direcao.getElementsByTagName("wedge")[0];
         const tipoWedge = wedge?.getAttribute("type");
         if (!wedge || !tipoWedge) return;
@@ -421,7 +523,9 @@ export function informacoes(doc: Document): PartituraInfo {
           oitava: pitch ? Number(texto(filho(pitch, "octave"))) || 4 : 4,
           figura: texto(filho(nota, "type")) || "quarter",
           pontos: filhos(nota, "dot").length,
-          duracao: Number(texto(filho(nota, "duration"))) || divisions,
+          duracao: filho(nota, "grace")
+            ? 0
+            : Number(texto(filho(nota, "duration"))) || divisions,
           divisions,
           voz: texto(filho(nota, "voice")) || "1",
           fermata: nota.getElementsByTagName("fermata").length > 0,
@@ -454,6 +558,18 @@ export function informacoes(doc: Document): PartituraInfo {
           tenuto: nota.getElementsByTagName("tenuto").length > 0,
           marcato:
             nota.getElementsByTagName("strong-accent").length > 0,
+          staccatissimo:
+            nota.getElementsByTagName("staccatissimo").length > 0,
+          caesura: nota.getElementsByTagName("caesura").length > 0,
+          apojatura: filho(nota, "grace") !== null,
+          ornamento: (() => {
+            const orn = nota.getElementsByTagName("ornaments")[0];
+            const primeiro = orn?.children[0];
+            return primeiro ? primeiro.tagName : null;
+          })(),
+          arpejo: nota.getElementsByTagName("arpeggiate").length > 0,
+          dedilhado:
+            texto(nota.getElementsByTagName("fingering")[0]) || null,
         });
       });
     });
@@ -472,6 +588,7 @@ export function informacoes(doc: Document): PartituraInfo {
         a.compassoInicio - b.compassoInicio ||
         a.direcaoInicio - b.direcaoInicio,
     ),
+    saltos,
     formula,
   };
 }
@@ -1067,6 +1184,8 @@ function preencherFalta(
     modelo?: Element | null;
     forcar?: boolean;
     ajustarBackup?: boolean;
+    /** fecha a falta desta voz mesmo com outras vozes no compasso */
+    permitirVariasVozes?: boolean;
   } = {},
 ): boolean {
   const compassoEl = compassos(parteEl)[compassoIdx];
@@ -1074,7 +1193,7 @@ function preencherFalta(
   if (!opcoes.forcar) {
     if (compassoEl.getAttribute("implicit") === "yes") return false;
     const vozes = new Set(notasDoCompasso(compassoEl).map(vozDoElemento));
-    if (vozes.size > 1) return false;
+    if (vozes.size > 1 && !opcoes.permitirVariasVozes) return false;
     if (compassoIdx === 0 && compassos(parteEl).length > 1) {
       // entrada em anacruse: primeiro compasso curto com o último
       // também curto (complemento) não é buraco para fechar
@@ -1298,6 +1417,7 @@ function inserirCompassoRefluxo(
   ctx: ContextoRefluxo,
 ): Element | null {
   let medidaAlvo: Element | null = null;
+  let virouUltimo = false;
   partes(doc).forEach((parteEl, pi) => {
     const lista = compassos(parteEl);
     const referencia = lista[Math.min(aposIdx, lista.length - 1)];
@@ -1338,16 +1458,15 @@ function inserirCompassoRefluxo(
       nova = medidaDePausas(doc, parteEl, aposIdx);
     }
     parteEl.insertBefore(nova, referencia.nextSibling);
-    // barra final mora no último compasso
-    const barraFinal = filhos(referencia, "barline").find(
-      (barra) =>
-        barra.getAttribute("location") !== "left" &&
-        texto(filho(barra, "bar-style")) === "light-heavy",
-    );
-    if (barraFinal && !nova.nextElementSibling) {
-      nova.appendChild(barraFinal);
+    // compasso novo virou o último: a barra final automática migra
+    // para ele (ritornelo/casa do antigo último ficam onde estão, e
+    // final/transicional marcados à mão no meio não são tocados)
+    if (!nova.nextElementSibling) {
+      removerFinalSimples(referencia);
+      virouUltimo = true;
     }
   });
+  if (virouUltimo) garantirBarraFinalNoUltimo(doc);
   renumerarCompassos(doc);
   ctx.compassosCriados += 1;
   return medidaAlvo;
@@ -2261,11 +2380,8 @@ export function excluirDinamica(doc: Document, din: DinamicaInfo) {
 }
 
 export function adicionarDinamica(doc: Document, ref: NotaRef, valor: string) {
-  const parte = partes(doc)[ref.parte];
-  if (!parte) return;
-  const compasso = compassos(parte)[ref.compasso];
   const nota = elementoNota(doc, ref);
-  if (!compasso || !nota) return;
+  if (!nota) return;
   const direcao = doc.createElement("direction");
   direcao.setAttribute("placement", "below");
   const tipo = doc.createElement("direction-type");
@@ -2273,32 +2389,54 @@ export function adicionarDinamica(doc: Document, ref: NotaRef, valor: string) {
   dyn.appendChild(doc.createElement(valor));
   tipo.appendChild(dyn);
   direcao.appendChild(tipo);
+  // dinâmica nova mora na última parte, abaixo da última pauta, na
+  // mesma faixa do regulador — o regulador fica na frente dela
+  const ancora = parteAncoraRegulador(doc);
+  const pauta = numeroUltimaPauta(doc, ancora);
   const staff = doc.createElement("staff");
-  staff.textContent = "1";
+  staff.textContent = String(pauta);
   direcao.appendChild(staff);
-  compasso.insertBefore(direcao, nota);
+  try {
+    inserirDirecaoRegulador(
+      doc,
+      ancora,
+      ref.compasso,
+      posicaoDaNota(doc, ref),
+      direcao,
+    );
+  } catch {
+    // última parte sem este compasso: fica na parte da nota mesmo
+    const parte = partes(doc)[ref.parte];
+    const compasso = parte ? compassos(parte)[ref.compasso] : undefined;
+    staff.textContent = "1";
+    compasso?.insertBefore(direcao, nota);
+  }
 }
 
 /**
- * Parte onde o regulador mora: a pauta imediatamente acima da
- * primeira pauta em clave de dó (viola), com placement="below" —
- * no Hinário de Cordas, o Violino 2, e o sinal sai desenhado entre
- * a pauta da clave de sol e a da clave de dó, como no livro. Sem
- * clave de dó, a primeira parte (abaixo dela, entre as duas
- * primeiras pautas); parte única, ela mesma.
+ * Parte onde dinâmica e regulador moram: a última, com
+ * placement="below" — o sinal sai abaixo da última pauta do
+ * sistema (no Hinário de Cordas, abaixo do violoncelo; em pauta
+ * única, abaixo dela), nunca em cima das notas. O desenho ainda
+ * desce a faixa para baixo do último objeto (nota grave, haste,
+ * arco) e põe o regulador na frente da dinâmica.
  */
 function parteAncoraRegulador(doc: Document): number {
-  const lista = partes(doc);
-  for (let i = 1; i < lista.length; i++) {
-    const parte = lista[i];
-    if (!parte) continue;
-    for (const compasso of compassos(parte).slice(0, 4)) {
-      for (const clef of Array.from(compasso.getElementsByTagName("clef"))) {
-        if (texto(filho(clef, "sign")) === "C") return i - 1;
-      }
+  return Math.max(0, partes(doc).length - 1);
+}
+
+/** Número da última pauta da parte (piano tem 2; cordas, 1). */
+function numeroUltimaPauta(doc: Document, parteIndice: number): number {
+  const parte = partes(doc)[parteIndice];
+  if (!parte) return 1;
+  let pautas = 1;
+  for (const compasso of compassos(parte)) {
+    for (const attr of filhos(compasso, "attributes")) {
+      const quantidade = Number(texto(filho(attr, "staves")));
+      if (quantidade > pautas) pautas = quantidade;
     }
   }
-  return 0;
+  return pautas;
 }
 
 /** Posição (em tempos dentro do compasso) da nota apontada. */
@@ -2317,6 +2455,7 @@ function direcaoRegulador(
   numero: string,
   id: string,
   offsetDivisions: number,
+  pauta = 1,
 ): Element {
   const direcao = doc.createElement("direction");
   direcao.setAttribute("placement", "below");
@@ -2334,7 +2473,7 @@ function direcaoRegulador(
     direcao.appendChild(offset);
   }
   const staff = doc.createElement("staff");
-  staff.textContent = "1";
+  staff.textContent = String(pauta);
   direcao.appendChild(staff);
   return direcao;
 }
@@ -2388,7 +2527,8 @@ function inserirDirecaoRegulador(
  * primeira à última nota selecionada: no >, a abertura maior fica
  * na primeira nota e a ponta, na última; no <, o contrário. O
  * sinal é gravado como wedge do MusicXML (exporta e reabre) na
- * pauta acima da clave de dó, desenhado entre as pautas.
+ * última parte, desenhado abaixo do último objeto do sistema, na
+ * frente da dinâmica se houver.
  */
 export function criarRegulador(
   doc: Document,
@@ -2428,6 +2568,7 @@ export function criarRegulador(
     );
   }
   const ancora = parteAncoraRegulador(doc);
+  const pauta = numeroUltimaPauta(doc, ancora);
   // número livre entre os reguladores que se cruzam com este
   const existentes = informacoes(doc).reguladores.filter(
     (reg) =>
@@ -2445,14 +2586,14 @@ export function criarRegulador(
     ancora,
     ultima.ref.compasso,
     ultima.posicao,
-    direcaoRegulador(doc, "stop", String(numero), `regulador-stop-${idNotas}`, 0),
+    direcaoRegulador(doc, "stop", String(numero), `regulador-stop-${idNotas}`, 0, pauta),
   );
   inserirDirecaoRegulador(
     doc,
     ancora,
     primeira.ref.compasso,
     primeira.posicao,
-    direcaoRegulador(doc, tipo, String(numero), `regulador-${tipo}-${idNotas}`, 0),
+    direcaoRegulador(doc, tipo, String(numero), `regulador-${tipo}-${idNotas}`, 0, pauta),
   );
   const sinal = tipo === "crescendo" ? "<" : ">";
   const nome = tipo === "crescendo" ? "crescendo" : "diminuendo";
@@ -2460,7 +2601,7 @@ export function criarRegulador(
     primeira.ref.compasso === ultima.ref.compasso
       ? `no compasso ${primeira.ref.compasso + 1}`
       : `dos compassos ${primeira.ref.compasso + 1} a ${ultima.ref.compasso + 1}`;
-  return `Regulador ${sinal} (${nome}) criado ${trecho}, da primeira à última nota selecionada, entre as pautas. A seleção fica; Esc limpa. Ctrl+Z desfaz.`;
+  return `Regulador ${sinal} (${nome}) criado ${trecho}, da primeira à última nota selecionada, abaixo do último objeto, na frente da dinâmica se houver. A seleção fica; Esc limpa. Ctrl+Z desfaz.`;
 }
 
 function elementoDirecaoRegulador(
@@ -3107,42 +3248,65 @@ export function apagarLigaduras(doc: Document, refs: NotaRef[]): string {
 
 export type SinalFerramenta =
   | "fermata"
+  | "fermata-invertida"
   | "respiracao"
   | "arcada-baixo"
   | "arcada-cima"
   | "staccato"
+  | "staccatissimo"
   | "acento"
   | "tenuto"
-  | "marcato";
+  | "marcato"
+  | "caesura";
 
 const TAG_SINAL: Record<SinalFerramenta, string> = {
   fermata: "fermata",
+  "fermata-invertida": "fermata",
   respiracao: "breath-mark",
   "arcada-baixo": "down-bow",
   "arcada-cima": "up-bow",
   staccato: "staccato",
+  staccatissimo: "staccatissimo",
   acento: "accent",
   tenuto: "tenuto",
   marcato: "strong-accent",
+  caesura: "caesura",
 };
 
 const NOME_SINAL: Record<SinalFerramenta, string> = {
   fermata: "Fermata",
+  "fermata-invertida": "Fermata invertida",
   respiracao: "Vírgula de respiração",
   "arcada-baixo": "Arcada para baixo ⊓",
   "arcada-cima": "Arcada para cima ∨",
   staccato: "Staccato",
+  staccatissimo: "Staccatissimo",
   acento: "Acento",
   tenuto: "Tenuto",
   marcato: "Marcato",
+  caesura: "Cesura //",
 };
 
 function notaTemSinal(nota: Element, sinal: SinalFerramenta): boolean {
+  if (sinal === "fermata" || sinal === "fermata-invertida") {
+    return Array.from(nota.getElementsByTagName("fermata")).some(
+      (el) =>
+        (el.getAttribute("type") === "inverted") ===
+        (sinal === "fermata-invertida"),
+    );
+  }
   return nota.getElementsByTagName(TAG_SINAL[sinal]).length > 0;
 }
 
 function removerSinal(nota: Element, sinal: SinalFerramenta) {
   for (const el of Array.from(nota.getElementsByTagName(TAG_SINAL[sinal]))) {
+    if (
+      (sinal === "fermata" || sinal === "fermata-invertida") &&
+      (el.getAttribute("type") === "inverted") !==
+        (sinal === "fermata-invertida")
+    ) {
+      continue;
+    }
     el.remove();
   }
   // arcada antiga gravada em <technical> também sai
@@ -3158,9 +3322,11 @@ function removerSinal(nota: Element, sinal: SinalFerramenta) {
 
 function adicionarSinal(doc: Document, nota: Element, sinal: SinalFerramenta) {
   const notations = notationsDaNota(doc, nota);
-  if (sinal === "fermata") {
-    if (!filho(notations, "fermata")) {
-      notations.appendChild(doc.createElement("fermata"));
+  if (sinal === "fermata" || sinal === "fermata-invertida") {
+    if (!notaTemSinal(nota, sinal)) {
+      const el = doc.createElement("fermata");
+      if (sinal === "fermata-invertida") el.setAttribute("type", "inverted");
+      notations.appendChild(el);
     }
     return;
   }
@@ -3173,8 +3339,20 @@ function adicionarSinal(doc: Document, nota: Element, sinal: SinalFerramenta) {
   if (sinal === "arcada-baixo") removerSinal(nota, "arcada-cima");
   if (sinal === "arcada-cima") removerSinal(nota, "arcada-baixo");
   const el = doc.createElement(TAG_SINAL[sinal]);
-  // sinal sempre acima da haste/cabeça da nota
-  el.setAttribute("placement", "above");
+  // Arcada, staccato e vírgula moram acima da haste/cabeça. Acento,
+  // marcato, tenuto e staccatissimo NÃO ganham placement: sem ele o
+  // desenhador põe o sinal do lado da cabeça (haste para cima,
+  // acento embaixo da pauta — como na parte de violino, onde a
+  // arcada ∨ fica em cima e o acento > embaixo; gravar "above"
+  // juntava os dois do mesmo lado e viravam a mesma coisa).
+  if (
+    sinal === "arcada-baixo" ||
+    sinal === "arcada-cima" ||
+    sinal === "staccato" ||
+    sinal === "respiracao"
+  ) {
+    el.setAttribute("placement", "above");
+  }
   if (sinal === "respiracao") el.textContent = "comma";
   art.appendChild(el);
 }
@@ -3202,6 +3380,7 @@ export function alternarSinal(
   if (
     !todasTem &&
     sinal !== "fermata" &&
+    sinal !== "fermata-invertida" &&
     sinal !== "respiracao" &&
     elementos.every((el) => filho(el, "rest") !== null)
   ) {
@@ -3213,7 +3392,10 @@ export function alternarSinal(
     if (todasTem) removerSinal(el, sinal);
     else if (
       !notaTemSinal(el, sinal) &&
-      (sinal === "fermata" || sinal === "respiracao" || !filho(el, "rest"))
+      (sinal === "fermata" ||
+        sinal === "fermata-invertida" ||
+        sinal === "respiracao" ||
+        !filho(el, "rest"))
     ) {
       adicionarSinal(doc, el, sinal);
     }
@@ -3221,7 +3403,7 @@ export function alternarSinal(
   const nome = NOME_SINAL[sinal];
   return todasTem
     ? `${nome} removido${elementos.length > 1 ? ` de ${elementos.length} notas` : ""}. Ctrl+Z desfaz.`
-    : `${nome} aplicado${elementos.length > 1 ? ` em ${elementos.length} notas` : ""}, acima da nota. Ctrl+Z desfaz.`;
+    : `${nome} aplicado${elementos.length > 1 ? ` em ${elementos.length} notas` : ""}. Ctrl+Z desfaz.`;
 }
 
 /**
@@ -3242,7 +3424,7 @@ export function definirSinal(
   if (sinal === "arcada-baixo") removerSinal(nota, "arcada-cima");
   if (sinal === "arcada-cima") removerSinal(nota, "arcada-baixo");
   if (!notaTemSinal(nota, sinal)) adicionarSinal(doc, nota, sinal);
-  return `${NOME_SINAL[sinal]} na nota do compasso ${ref.compasso + 1}, acima da haste. Ctrl+Z desfaz.`;
+  return `${NOME_SINAL[sinal]} na nota do compasso ${ref.compasso + 1}. Ctrl+Z desfaz.`;
 }
 
 /** Apaga um sinal específico da nota (Delete com o sinal selecionado). */
@@ -3257,6 +3439,75 @@ export function apagarSinal(
   }
   removerSinal(nota, sinal);
   return `${NOME_SINAL[sinal]} apagado da nota do compasso ${ref.compasso + 1}. A nota fica. Ctrl+Z desfaz.`;
+}
+
+/**
+ * Troca um sinal por outro nas notas indicadas, só onde o sinal de
+ * origem existe: é o conserto da transcrição que lê a arcada ∨ de
+ * ponta-cabeça como acento > (ou marcato/staccatissimo/trinado) —
+ * clica no sinal errado, troca para ⊓/∨/> e a nota fica intacta.
+ * Com várias notas selecionadas, troca em todas de uma vez. Os
+ * outros sinais da nota (ex.: o acento embaixo que já estava certo)
+ * não são tocados.
+ */
+export function converterSinal(
+  doc: Document,
+  refs: NotaRef[],
+  de: SinalFerramenta | "ornamento",
+  para: SinalFerramenta,
+): string {
+  const temOrigem = (el: Element) =>
+    de === "ornamento"
+      ? el.getElementsByTagName("ornaments").length > 0
+      : notaTemSinal(el, de);
+  const alvos = ordenarRefs(refs)
+    .map((ref) => elementoNota(doc, ref))
+    .filter(
+      (el): el is Element =>
+        el !== null && !filho(el, "rest") && temOrigem(el),
+    );
+  if (alvos.length === 0) {
+    throw new Error(
+      "Nenhuma das notas selecionadas tem esse sinal para trocar. Nada foi alterado.",
+    );
+  }
+  for (const el of alvos) {
+    if (de === "ornamento") {
+      const notations = filho(el, "notations");
+      if (notations) {
+        for (const orn of filhos(notations, "ornaments")) orn.remove();
+      }
+    } else {
+      removerSinal(el, de);
+    }
+    if (!notaTemSinal(el, para)) adicionarSinal(doc, el, para);
+  }
+  const nomeDe = de === "ornamento" ? "Ornamento" : NOME_SINAL[de];
+  return alvos.length > 1
+    ? `${nomeDe} trocado para ${NOME_SINAL[para]} em ${alvos.length} notas. As notas ficam; Ctrl+Z desfaz.`
+    : `${nomeDe} trocado para ${NOME_SINAL[para]}. A nota fica; Ctrl+Z desfaz.`;
+}
+
+/**
+ * Vira o lado de um sinal de articulação (acento/marcato/tenuto/
+ * staccatissimo): grava placement contrário ao lado em que ele está
+ * desenhado agora. É o conserto do acento que a transcrição pôs do
+ * lado errado da pauta.
+ */
+export function alternarLadoSinal(
+  doc: Document,
+  ref: NotaRef,
+  sinal: SinalFerramenta,
+  ladoAtual: "above" | "below",
+): string {
+  const nota = elementoNota(doc, ref);
+  const el = nota?.getElementsByTagName(TAG_SINAL[sinal])[0];
+  if (!nota || !el) {
+    throw new Error(`${NOME_SINAL[sinal]} não está nesta nota. Nada foi alterado.`);
+  }
+  const novoLado = ladoAtual === "above" ? "below" : "above";
+  el.setAttribute("placement", novoLado);
+  return `${NOME_SINAL[sinal]} agora ${novoLado === "below" ? "embaixo" : "em cima"} da nota do compasso ${ref.compasso + 1}. Ctrl+Z desfaz.`;
 }
 
 /**
@@ -3328,7 +3579,15 @@ export function definirAcidente(
     else nota.appendChild(acc);
   }
   const nome =
-    alteracao === -1 ? "Bemol ♭" : alteracao === 1 ? "Sustenido ♯" : "Bequadro ♮";
+    alteracao === -2
+      ? "Dobrado bemol 𝄫"
+      : alteracao === -1
+        ? "Bemol ♭"
+        : alteracao === 2
+          ? "Dobrado sustenido 𝄪"
+          : alteracao === 1
+            ? "Sustenido ♯"
+            : "Bequadro ♮";
   return `${nome} em ${nomeNota(atual.passo, alteracao, atual.oitava)}. Ctrl+Z desfaz.`;
 }
 
@@ -3351,6 +3610,750 @@ export function apagarAcidente(
   aplicarAltura(doc, nota, atual.passo, daArmadura, atual.oitava, fifths);
   for (const acc of filhos(nota, "accidental")) acc.remove();
   return `Acidente apagado: a nota volta a ${nomeNota(atual.passo, daArmadura, atual.oitava)} (armadura). Ctrl+Z desfaz.`;
+}
+
+/**
+ * Acidente de cortesia (advertência): o sinal entre parênteses que
+ * lembra a alteração sem mudar a altura. Liga/desliga nas notas
+ * selecionadas; sem acidente desenhado, desenha o da altura atual
+ * já como cortesia.
+ */
+export function alternarAcidenteCortesia(
+  doc: Document,
+  refs: NotaRef[],
+  notas: NotaInfo[],
+): string {
+  let ligou = false;
+  let mexeu = 0;
+  for (const ref of ordenarRefs(refs)) {
+    const nota = notas.find(
+      (n) =>
+        n.ref.parte === ref.parte &&
+        n.ref.compasso === ref.compasso &&
+        n.ref.indice === ref.indice,
+    );
+    const el = elementoNota(doc, ref);
+    if (!nota || !el || nota.pausa) continue;
+    let acc = filho(el, "accidental");
+    if (!acc) {
+      acc = doc.createElement("accidental");
+      acc.textContent = NOME_ACIDENTE[nota.alteracao] ?? "natural";
+      const depoisDe =
+        filhos(el, "dot").at(-1) ?? filho(el, "type") ?? filho(el, "voice");
+      if (depoisDe?.nextSibling) el.insertBefore(acc, depoisDe.nextSibling);
+      else el.appendChild(acc);
+    }
+    if (acc.getAttribute("cautionary") === "yes") {
+      acc.removeAttribute("cautionary");
+      acc.removeAttribute("parentheses");
+    } else {
+      acc.setAttribute("cautionary", "yes");
+      acc.setAttribute("parentheses", "yes");
+      ligou = true;
+    }
+    mexeu++;
+  }
+  if (mexeu === 0) {
+    throw new Error("Acidente de cortesia só em nota. Selecione uma nota.");
+  }
+  return ligou
+    ? `Acidente de cortesia (entre parênteses) em ${mexeu} nota${mexeu > 1 ? "s" : ""}. Ctrl+Z desfaz.`
+    : `Acidente de cortesia retirado de ${mexeu} nota${mexeu > 1 ? "s" : ""}. Ctrl+Z desfaz.`;
+}
+
+// ---------- ornamentos, linhas e textos (curso UFMA 1A/1B) ----------
+
+export type OrnamentoFerramenta =
+  | "trill-mark"
+  | "mordent"
+  | "inverted-mordent"
+  | "turn"
+  | "inverted-turn"
+  | "tremolo"
+  | "arpeggiate"
+  | "arpeggiate-down";
+
+const NOME_ORNAMENTO: Record<OrnamentoFerramenta, string> = {
+  "trill-mark": "Trinado tr",
+  mordent: "Mordente",
+  "inverted-mordent": "Mordente invertido",
+  turn: "Grupeto",
+  "inverted-turn": "Grupeto invertido",
+  tremolo: "Tremolo",
+  arpeggiate: "Arpejo",
+  "arpeggiate-down": "Arpejo reverso",
+};
+
+/**
+ * Liga/desliga um ornamento nas notas selecionadas (trinado,
+ * mordente, grupeto, tremolo, arpejo — UFMA 1B, itens 7–13).
+ * Arpejo mora direto em <notations>; os outros em <ornaments>.
+ */
+export function alternarOrnamento(
+  doc: Document,
+  refs: NotaRef[],
+  ornamento: OrnamentoFerramenta,
+): string {
+  const elementos = ordenarRefs(refs)
+    .map((ref) => elementoNota(doc, ref))
+    .filter((el): el is Element => el !== null && !filho(el, "rest"));
+  if (elementos.length === 0) {
+    throw new Error(
+      `${NOME_ORNAMENTO[ornamento]} só vai em nota, não em pausa. Selecione a nota.`,
+    );
+  }
+  const tag = ornamento === "arpeggiate-down" ? "arpeggiate" : ornamento;
+  const tem = (el: Element) =>
+    Array.from(el.getElementsByTagName(tag)).some((o) =>
+      ornamento === "arpeggiate-down"
+        ? o.getAttribute("direction") === "down"
+        : ornamento === "arpeggiate"
+          ? o.getAttribute("direction") !== "down"
+          : true,
+    );
+  const todasTem = elementos.every(tem);
+  for (const el of elementos) {
+    if (todasTem) {
+      for (const o of Array.from(el.getElementsByTagName(tag))) {
+        if (
+          ornamento === "arpeggiate-down" &&
+          o.getAttribute("direction") !== "down"
+        ) {
+          continue;
+        }
+        if (
+          ornamento === "arpeggiate" &&
+          o.getAttribute("direction") === "down"
+        ) {
+          continue;
+        }
+        o.remove();
+      }
+      const notations = filho(el, "notations");
+      const orns = notations ? filho(notations, "ornaments") : null;
+      if (orns && orns.children.length === 0) orns.remove();
+      if (notations && notations.children.length === 0) notations.remove();
+    } else if (!tem(el)) {
+      const notations = notationsDaNota(doc, el);
+      if (ornamento === "arpeggiate" || ornamento === "arpeggiate-down") {
+        const arp = doc.createElement("arpeggiate");
+        if (ornamento === "arpeggiate-down")
+          arp.setAttribute("direction", "down");
+        notations.appendChild(arp);
+      } else {
+        let orns = filho(notations, "ornaments");
+        if (!orns) {
+          orns = doc.createElement("ornaments");
+          notations.appendChild(orns);
+        }
+        const o = doc.createElement(ornamento);
+        if (ornamento === "tremolo") {
+          o.setAttribute("type", "single");
+          o.textContent = "3";
+        }
+        orns.appendChild(o);
+      }
+    }
+  }
+  const nome = NOME_ORNAMENTO[ornamento];
+  return todasTem
+    ? `${nome} removido de ${elementos.length} nota${elementos.length > 1 ? "s" : ""}. Ctrl+Z desfaz.`
+    : `${nome} aplicado em ${elementos.length} nota${elementos.length > 1 ? "s" : ""}. Ctrl+Z desfaz.`;
+}
+
+/**
+ * Glissando entre a primeira e a última nota selecionada (UFMA 1B,
+ * item 11): linha ondulada ligando as cabeças. Aplicar de novo com
+ * as mesmas pontas apaga.
+ */
+export function alternarGlissando(doc: Document, refs: NotaRef[]): string {
+  const ordenadas = ordenarRefs(refs);
+  const primeira = ordenadas[0];
+  const ultima = ordenadas.at(-1);
+  if (!primeira || !ultima || ordenadas.length < 2) {
+    throw new Error(
+      "Glissando liga duas notas: selecione a primeira e a última (Shift+clique).",
+    );
+  }
+  if (primeira.parte !== ultima.parte) {
+    throw new Error("Glissando fica dentro da mesma voz/pauta.");
+  }
+  const elInicio = elementoNota(doc, primeira);
+  const elFim = elementoNota(doc, ultima);
+  if (!elInicio || !elFim || filho(elInicio, "rest") || filho(elFim, "rest")) {
+    throw new Error("Glissando só entre notas, não em pausa.");
+  }
+  const gliss = (el: Element, tipo: string) =>
+    Array.from(el.getElementsByTagName("glissando")).find(
+      (g) => g.getAttribute("type") === tipo,
+    );
+  if (gliss(elInicio, "start") && gliss(elFim, "stop")) {
+    gliss(elInicio, "start")?.remove();
+    gliss(elFim, "stop")?.remove();
+    return "Glissando apagado. Ctrl+Z desfaz.";
+  }
+  for (const [el, tipo] of [
+    [elInicio, "start"],
+    [elFim, "stop"],
+  ] as [Element, string][]) {
+    if (!gliss(el, tipo)) {
+      const notations = notationsDaNota(doc, el);
+      const g = doc.createElement("glissando");
+      g.setAttribute("type", tipo);
+      g.setAttribute("line-type", "wavy");
+      g.setAttribute("number", "1");
+      notations.appendChild(g);
+    }
+  }
+  return `Glissando do compasso ${primeira.compasso + 1} ao ${ultima.compasso + 1}. Ctrl+Z desfaz.`;
+}
+
+/** Apaga só os ornamentos/arpejo da nota (Delete no sinal). */
+export function apagarOrnamentos(doc: Document, ref: NotaRef): string {
+  const el = elementoNota(doc, ref);
+  const notations = el ? filho(el, "notations") : null;
+  if (!el || !notations) throw new Error("Ornamento não está nesta nota.");
+  let apagou = false;
+  for (const tag of ["ornaments", "arpeggiate"]) {
+    for (const o of filhos(notations, tag)) {
+      o.remove();
+      apagou = true;
+    }
+  }
+  if (!apagou) throw new Error("Ornamento não está nesta nota.");
+  if (notations.children.length === 0) notations.remove();
+  return `Ornamento apagado da nota do compasso ${ref.compasso + 1}. A nota fica. Ctrl+Z desfaz.`;
+}
+
+/** Apaga o glissando entre as duas pontas (Delete no sinal). */
+export function apagarGlissando(
+  doc: Document,
+  ref: NotaRef,
+  refFim: NotaRef | null,
+): string {
+  let apagou = false;
+  for (const r of [ref, ...(refFim ? [refFim] : [])]) {
+    const el = elementoNota(doc, r);
+    if (!el) continue;
+    for (const g of Array.from(el.getElementsByTagName("glissando"))) {
+      g.remove();
+      apagou = true;
+    }
+  }
+  if (!apagou) throw new Error("Glissando não está nestas notas.");
+  return "Glissando apagado. As notas ficam. Ctrl+Z desfaz.";
+}
+
+/**
+ * Apojatura antes da nota selecionada, como no material de
+ * ornamentos do Kauan: curta/breve = colcheia pequena COM corte
+ * na haste (slash); real/longa = semínima pequena SEM corte,
+ * roubando valor da nota real. As duas nascem um grau abaixo da
+ * principal, ligadas a ela por arco, sem contar tempo no
+ * compasso. Nasce selecionada para ajustar a altura; Delete
+ * apaga só ela (e o arco junto).
+ */
+export function inserirApojatura(
+  doc: Document,
+  ref: NotaRef,
+  atual: NotaInfo,
+  fifths: number,
+  curta = true,
+): { mensagem: string; ref: NotaRef } {
+  const parte = partes(doc)[ref.parte];
+  const compasso = parte ? compassos(parte)[ref.compasso] : null;
+  const alvo = elementoNota(doc, ref);
+  if (!parte || !compasso || !alvo || atual.pausa) {
+    throw new Error("Apojatura vai antes de uma nota. Selecione a nota.");
+  }
+  const idx = ORDEM_PASSOS.indexOf(atual.passo);
+  const passo =
+    idx > 0 ? (ORDEM_PASSOS[idx - 1] ?? "C") : "B";
+  const oitava = idx > 0 ? atual.oitava : atual.oitava - 1;
+  const nota = doc.createElement("note");
+  const grace = doc.createElement("grace");
+  if (curta) grace.setAttribute("slash", "yes");
+  nota.appendChild(grace);
+  const pitch = doc.createElement("pitch");
+  const step = doc.createElement("step");
+  step.textContent = passo;
+  pitch.appendChild(step);
+  const alteracao = alteracaoDaArmadura(fifths, passo);
+  if (alteracao !== 0) {
+    const alter = doc.createElement("alter");
+    alter.textContent = String(alteracao);
+    pitch.appendChild(alter);
+  }
+  const octave = doc.createElement("octave");
+  octave.textContent = String(oitava);
+  pitch.appendChild(octave);
+  nota.appendChild(pitch);
+  const voice = doc.createElement("voice");
+  voice.textContent = atual.voz;
+  nota.appendChild(voice);
+  const type = doc.createElement("type");
+  type.textContent = curta ? "eighth" : "quarter";
+  nota.appendChild(type);
+  const staff = staffDoElemento(alvo);
+  if (staff) {
+    const staffEl = doc.createElement("staff");
+    staffEl.textContent = staff;
+    nota.appendChild(staffEl);
+  }
+  // arco da apojatura para a nota real, com número livre no compasso
+  const usados = new Set(
+    Array.from(compasso.getElementsByTagName("slur")).map(
+      (slur) => slur.getAttribute("number") ?? "1",
+    ),
+  );
+  let numero = 1;
+  while (numero <= 6 && usados.has(String(numero))) numero++;
+  if (numero > 6) numero = 1;
+  const notationsGrace = doc.createElement("notations");
+  const slurInicio = doc.createElement("slur");
+  slurInicio.setAttribute("type", "start");
+  slurInicio.setAttribute("number", String(numero));
+  notationsGrace.appendChild(slurInicio);
+  nota.appendChild(notationsGrace);
+  const slurFim = doc.createElement("slur");
+  slurFim.setAttribute("type", "stop");
+  slurFim.setAttribute("number", String(numero));
+  notationsDaNota(doc, alvo).appendChild(slurFim);
+  compasso.insertBefore(nota, alvo);
+  return {
+    mensagem: curta
+      ? `Apojatura curta ${nomeNota(passo, alteracao, oitava)} (colcheia pequena com corte) antes da nota do compasso ${ref.compasso + 1} — não conta tempo. Ajuste a altura se quiser. Ctrl+Z desfaz.`
+      : `Apojatura real ${nomeNota(passo, alteracao, oitava)} (semínima pequena sem corte) antes da nota do compasso ${ref.compasso + 1} — rouba valor da nota real. Ajuste a altura se quiser. Ctrl+Z desfaz.`,
+    ref: { ...ref },
+  };
+}
+
+function direcaoTexto(
+  doc: Document,
+  textoDirecao: string,
+  placement: "above" | "below",
+  italico: boolean,
+): Element {
+  const direcao = doc.createElement("direction");
+  direcao.setAttribute("placement", placement);
+  const tipo = doc.createElement("direction-type");
+  const words = doc.createElement("words");
+  if (italico) words.setAttribute("font-style", "italic");
+  words.textContent = textoDirecao;
+  tipo.appendChild(words);
+  direcao.appendChild(tipo);
+  return direcao;
+}
+
+/**
+ * Texto de técnica/expressão/andamento na nota selecionada
+ * (pizz., arco, dolce, rit.… — UFMA 1B, itens 20–22). Aplicar o
+ * mesmo texto de novo no mesmo compasso apaga.
+ */
+export function alternarTextoDirecao(
+  doc: Document,
+  ref: NotaRef,
+  textoDirecao: string,
+  placement: "above" | "below" = "above",
+): string {
+  const parte = partes(doc)[ref.parte];
+  const compasso = parte ? compassos(parte)[ref.compasso] : null;
+  const alvo = elementoNota(doc, ref);
+  if (!parte || !compasso || !alvo) {
+    throw new Error("Selecione uma nota para pôr o texto.");
+  }
+  for (const direcao of filhos(compasso, "direction")) {
+    const words = direcao.getElementsByTagName("words")[0];
+    if (words && texto(words) === textoDirecao) {
+      direcao.remove();
+      return `“${textoDirecao}” apagado do compasso ${ref.compasso + 1}. Ctrl+Z desfaz.`;
+    }
+  }
+  compasso.insertBefore(
+    direcaoTexto(doc, textoDirecao, placement, true),
+    alvo,
+  );
+  return `“${textoDirecao}” no compasso ${ref.compasso + 1}. Ctrl+Z desfaz.`;
+}
+
+export type SaltoFerramenta =
+  | "segno"
+  | "coda"
+  | "dc"
+  | "dc-fine"
+  | "dc-coda"
+  | "dc-segno-coda"
+  | "ds"
+  | "ds-fine"
+  | "ds-coda"
+  | "fine"
+  | "to-coda";
+
+const NOME_SALTO: Record<SaltoFerramenta, string> = {
+  segno: "Sinal 𝄋 (segno)",
+  coda: "Coda 𝄌",
+  dc: "D.C.",
+  "dc-fine": "D.C. al Fine",
+  "dc-coda": "D.C. al Coda",
+  "dc-segno-coda": "D.C. al Segno e poi la Coda",
+  ds: "D.S.",
+  "ds-fine": "D.S. al Fine",
+  "ds-coda": "D.S. al Coda",
+  fine: "Fine",
+  "to-coda": "To Coda",
+};
+
+/**
+ * Saltos de repetição (UFMA 1B, item 5): segno, coda, D.C./D.S.
+ * (al Fine/al Coda), Fine e To Coda, gravados como direction +
+ * sound do MusicXML na nota selecionada. Repetir o mesmo apaga.
+ */
+export function alternarSalto(
+  doc: Document,
+  ref: NotaRef,
+  salto: SaltoFerramenta,
+): string {
+  const parte = partes(doc)[ref.parte];
+  const compasso = parte ? compassos(parte)[ref.compasso] : null;
+  const alvo = elementoNota(doc, ref);
+  if (!parte || !compasso || !alvo) {
+    throw new Error("Selecione uma nota para pôr o salto.");
+  }
+  // Cada salto é único na partitura: repetir no mesmo compasso
+  // apaga; pôr em outro compasso move o que já existia (inclusive
+  // o que veio de fora, sem o id deste app) em vez de duplicar —
+  // dois "D.S. al Coda" ou duas codas confundiam o player.
+  let compassoAnterior: number | null = null;
+  for (const outraParte of partes(doc)) {
+    compassos(outraParte).forEach((outroCompasso, mi) => {
+      for (const direcao of filhos(outroCompasso, "direction")) {
+        if (classificarSalto(direcao) !== salto) continue;
+        if (outroCompasso === compasso) {
+          direcao.remove();
+          compassoAnterior = -1;
+        } else {
+          direcao.remove();
+          compassoAnterior = mi;
+        }
+      }
+    });
+  }
+  if (compassoAnterior === -1) {
+    return `${NOME_SALTO[salto]} apagado do compasso ${ref.compasso + 1}. Ctrl+Z desfaz.`;
+  }
+  const direcao = doc.createElement("direction");
+  direcao.setAttribute("placement", "above");
+  direcao.setAttribute("id", `salto-${salto}`);
+  const tipo = doc.createElement("direction-type");
+  const sound = doc.createElement("sound");
+  if (salto === "segno" || salto === "coda") {
+    tipo.appendChild(doc.createElement(salto));
+    sound.setAttribute(salto, salto);
+  } else {
+    const words = doc.createElement("words");
+    words.setAttribute("font-style", "italic");
+    words.setAttribute("font-weight", "bold");
+    words.textContent = NOME_SALTO[salto];
+    tipo.appendChild(words);
+    // sound conforme o MusicXML: dacapo/dalsegno é a volta,
+    // tocoda mora no ponto "To Coda" (o pulo para a seção Coda,
+    // na segunda passagem) e fine mora no marcador Fine — não na
+    // direção D.S./D.C., senão o player parava/pulava no lugar errado
+    if (salto.startsWith("dc")) sound.setAttribute("dacapo", "yes");
+    if (salto.startsWith("ds")) sound.setAttribute("dalsegno", "segno");
+    if (salto === "fine") sound.setAttribute("fine", "yes");
+    if (salto === "to-coda") sound.setAttribute("tocoda", "coda");
+  }
+  direcao.appendChild(tipo);
+  direcao.appendChild(sound);
+  compasso.insertBefore(direcao, alvo);
+  return compassoAnterior !== null
+    ? `${NOME_SALTO[salto]} movido do compasso ${compassoAnterior + 1} para o compasso ${ref.compasso + 1}. Ctrl+Z desfaz.`
+    : `${NOME_SALTO[salto]} no compasso ${ref.compasso + 1}. O player segue o salto; Ctrl+Z desfaz.`;
+}
+
+/**
+ * Linha de oitava 8va/8vb sobre o trecho selecionado (UFMA 1A,
+ * item 11). Aplicar de novo no mesmo trecho apaga.
+ */
+export function alternarLinhaOitava(
+  doc: Document,
+  refs: NotaRef[],
+  tipo: "8va" | "8vb",
+): string {
+  const ordenadas = ordenarRefs(refs);
+  const primeira = ordenadas[0];
+  const ultima = ordenadas.at(-1);
+  if (!primeira || !ultima || ordenadas.length < 2) {
+    throw new Error(
+      `Linha ${tipo} cobre um trecho: selecione a primeira e a última nota (Shift+clique).`,
+    );
+  }
+  if (primeira.parte !== ultima.parte) {
+    throw new Error(`Linha ${tipo} fica dentro da mesma voz/pauta.`);
+  }
+  const parte = partes(doc)[primeira.parte];
+  if (!parte) throw new Error("Parte não encontrada.");
+  const id = `oitava-${tipo}-${primeira.compasso}-${primeira.indice}-${ultima.compasso}-${ultima.indice}`;
+  let apagou = false;
+  for (const compasso of compassos(parte)) {
+    for (const direcao of filhos(compasso, "direction")) {
+      if ((direcao.getAttribute("id") ?? "").startsWith(id)) {
+        direcao.remove();
+        apagou = true;
+      }
+    }
+  }
+  if (apagou) return `Linha ${tipo} apagada. Ctrl+Z desfaz.`;
+  const direcaoOitava = (parada: "start" | "stop") => {
+    const direcao = doc.createElement("direction");
+    direcao.setAttribute("placement", tipo === "8va" ? "above" : "below");
+    direcao.setAttribute("id", `${id}-${parada}`);
+    const tipoEl = doc.createElement("direction-type");
+    const shift = doc.createElement("octave-shift");
+    shift.setAttribute("type", parada);
+    if (parada === "start") {
+      shift.setAttribute("size", "8");
+      shift.setAttribute("number", "1");
+    }
+    tipoEl.appendChild(shift);
+    direcao.appendChild(tipoEl);
+    return direcao;
+  };
+  const elInicio = elementoNota(doc, primeira);
+  const elFim = elementoNota(doc, ultima);
+  const compInicio = compassos(parte)[primeira.compasso];
+  const compFim = compassos(parte)[ultima.compasso];
+  if (!elInicio || !elFim || !compInicio || !compFim) {
+    throw new Error("Notas do trecho não encontradas.");
+  }
+  compInicio.insertBefore(direcaoOitava("start"), elInicio);
+  if (elFim.nextSibling) compFim.insertBefore(direcaoOitava("stop"), elFim.nextSibling);
+  else compFim.appendChild(direcaoOitava("stop"));
+  return `Linha ${tipo} do compasso ${primeira.compasso + 1} ao ${ultima.compasso + 1}. Ctrl+Z desfaz.`;
+}
+
+/**
+ * Troca a clave da pauta da nota selecionada a partir do compasso
+ * dela (Sol, Fá, Dó na 3ª/4ª — UFMA 1A, item 6). A altura escrita
+ * não muda; muda a leitura da pauta dali em diante.
+ */
+export function definirClave(
+  doc: Document,
+  ref: NotaRef,
+  sinal: "G" | "F" | "C",
+  linha: number,
+): string {
+  const parte = partes(doc)[ref.parte];
+  const compasso = parte ? compassos(parte)[ref.compasso] : null;
+  const alvo = elementoNota(doc, ref);
+  if (!parte || !compasso || !alvo) {
+    throw new Error("Selecione uma nota da pauta para trocar a clave.");
+  }
+  const pauta = staffDoElemento(alvo) ?? "1";
+  let attr = filhos(compasso, "attributes")[0] ?? null;
+  if (!attr) {
+    attr = doc.createElement("attributes");
+    compasso.insertBefore(attr, compasso.firstChild);
+  }
+  for (const clef of filhos(attr, "clef")) {
+    if ((clef.getAttribute("number") ?? "1") === pauta) clef.remove();
+  }
+  const clef = doc.createElement("clef");
+  if (pauta !== "1") clef.setAttribute("number", pauta);
+  const sign = doc.createElement("sign");
+  sign.textContent = sinal;
+  clef.appendChild(sign);
+  const line = doc.createElement("line");
+  line.textContent = String(linha);
+  clef.appendChild(line);
+  attr.appendChild(clef);
+  const nome =
+    sinal === "G"
+      ? "Clave de Sol 𝄞"
+      : sinal === "F"
+        ? "Clave de Fá 𝄢"
+        : `Clave de Dó na ${linha}ª linha 𝄡`;
+  return `${nome} a partir do compasso ${ref.compasso + 1} nesta pauta. Ctrl+Z desfaz.`;
+}
+
+/**
+ * Dedilhado de cordas (0 = corda solta, 1–4 = dedos), acima da
+ * nota. Mesmo dedo de novo apaga; outro dedo substitui.
+ */
+export function alternarDedilhado(
+  doc: Document,
+  refs: NotaRef[],
+  dedo: string,
+): string {
+  const elementos = ordenarRefs(refs)
+    .map((ref) => elementoNota(doc, ref))
+    .filter((el): el is Element => el !== null && !filho(el, "rest"));
+  if (elementos.length === 0) {
+    throw new Error("Dedilhado só vai em nota. Selecione a nota.");
+  }
+  const todasTem = elementos.every(
+    (el) => texto(el.getElementsByTagName("fingering")[0]) === dedo,
+  );
+  for (const el of elementos) {
+    const notations = filho(el, "notations");
+    if (notations) {
+      for (const tech of filhos(notations, "technical")) {
+        for (const f of filhos(tech, "fingering")) f.remove();
+        if (tech.children.length === 0) tech.remove();
+      }
+      if (notations.children.length === 0) notations.remove();
+    }
+    if (!todasTem) {
+      const notationsNova = notationsDaNota(doc, el);
+      const tech = doc.createElement("technical");
+      const fingering = doc.createElement("fingering");
+      fingering.setAttribute("placement", "above");
+      fingering.textContent = dedo;
+      tech.appendChild(fingering);
+      notationsNova.appendChild(tech);
+    }
+  }
+  return todasTem
+    ? `Dedilhado ${dedo} apagado. Ctrl+Z desfaz.`
+    : `Dedilhado ${dedo}${dedo === "0" ? " (corda solta)" : ""} em ${elementos.length} nota${elementos.length > 1 ? "s" : ""}. Ctrl+Z desfaz.`;
+}
+
+/**
+ * Sinal de repetição de compasso inteiro (% — UFMA 1B, item 3) na
+ * pauta da nota selecionada. De novo apaga. As notas continuam
+ * gravadas (o player toca o compasso como escrito).
+ */
+export function alternarRepeticaoCompasso(
+  doc: Document,
+  ref: NotaRef,
+): string {
+  const parte = partes(doc)[ref.parte];
+  const compasso = parte ? compassos(parte)[ref.compasso] : null;
+  if (!parte || !compasso) throw new Error("Compasso não encontrado.");
+  if (ref.compasso === 0) {
+    throw new Error(
+      "Repetição de compasso (%) repete o compasso anterior — o primeiro não tem anterior.",
+    );
+  }
+  let attr = filhos(compasso, "attributes")[0] ?? null;
+  const estilo = attr ? filho(attr, "measure-style") : null;
+  const repeticao = estilo ? filho(estilo, "measure-repeat") : null;
+  if (repeticao) {
+    repeticao.remove();
+    if (estilo && estilo.children.length === 0) estilo.remove();
+    return `Repetição de compasso (%) apagada do compasso ${ref.compasso + 1}. Ctrl+Z desfaz.`;
+  }
+  if (!attr) {
+    attr = doc.createElement("attributes");
+    compasso.insertBefore(attr, compasso.firstChild);
+  }
+  const estiloNovo = filho(attr, "measure-style") ?? doc.createElement("measure-style");
+  if (!estiloNovo.parentElement) attr.appendChild(estiloNovo);
+  const el = doc.createElement("measure-repeat");
+  el.setAttribute("type", "start");
+  el.textContent = "1";
+  estiloNovo.appendChild(el);
+  return `Compasso ${ref.compasso + 1} marcado para repetir o anterior (%). Ctrl+Z desfaz.`;
+}
+
+/**
+ * Feixe (travessão) das figuras selecionadas: unir num feixe só ou
+ * separar (bandeirolas individuais) — UFMA 1A, item 19.
+ */
+export function definirFeixe(
+  doc: Document,
+  refs: NotaRef[],
+  modo: "unir" | "separar",
+): string {
+  const elementos = ordenarRefs(refs)
+    .map((ref) => elementoNota(doc, ref))
+    .filter((el): el is Element => el !== null && !filho(el, "rest"));
+  if (elementos.length < 2) {
+    throw new Error("Selecione pelo menos 2 figuras para o feixe (Shift+clique).");
+  }
+  for (const el of elementos) {
+    for (const beam of filhos(el, "beam")) beam.remove();
+  }
+  if (modo === "unir") {
+    elementos.forEach((el, i) => {
+      const beam = doc.createElement("beam");
+      beam.setAttribute("number", "1");
+      beam.textContent =
+        i === 0 ? "begin" : i === elementos.length - 1 ? "end" : "continue";
+      el.appendChild(beam);
+    });
+    return `Feixe unindo ${elementos.length} figuras. Ctrl+Z desfaz.`;
+  }
+  return `Feixe separado em ${elementos.length} figuras (bandeirolas). Ctrl+Z desfaz.`;
+}
+
+/** Direção da haste da nota selecionada (para cima/para baixo). */
+export function definirHaste(
+  doc: Document,
+  refs: NotaRef[],
+  direcao: "up" | "down",
+): string {
+  const elementos = ordenarRefs(refs)
+    .map((ref) => elementoNota(doc, ref))
+    .filter((el): el is Element => el !== null && !filho(el, "rest"));
+  if (elementos.length === 0) {
+    throw new Error("Haste só em nota. Selecione a nota.");
+  }
+  for (const el of elementos) {
+    let stem = filho(el, "stem");
+    if (!stem) {
+      stem = doc.createElement("stem");
+      el.appendChild(stem);
+    }
+    stem.textContent = direcao;
+  }
+  return `Haste para ${direcao === "up" ? "cima" : "baixo"} em ${elementos.length} nota${elementos.length > 1 ? "s" : ""}. Ctrl+Z desfaz.`;
+}
+
+/**
+ * Reescreve a nota pelo enarmônico (mesmo som, outra grafia:
+ * Dó♯ ↔ Ré♭ — UFMA 1A, item 28). Aplicar de novo volta.
+ */
+export function reescreverEnarmonico(
+  doc: Document,
+  ref: NotaRef,
+  atual: NotaInfo,
+  fifths: number,
+): string {
+  const nota = elementoNota(doc, ref);
+  if (!nota || atual.pausa) {
+    throw new Error("Enarmônico só em nota. Selecione a nota.");
+  }
+  const idx = ORDEM_PASSOS.indexOf(atual.passo);
+  const candidatos: [string, number, number][] = [
+    // passo seguinte, dois semitons a menos de alteração
+    [
+      ORDEM_PASSOS[(idx + 1) % 7] ?? "C",
+      atual.alteracao - (SEMITOM_PASSO[ORDEM_PASSOS[(idx + 1) % 7] ?? "C"]! - (SEMITOM_PASSO[atual.passo] ?? 0) + (idx === 6 ? 12 : 0)),
+      atual.oitava + (idx === 6 ? 1 : 0),
+    ],
+    // passo anterior, dois semitons a mais
+    [
+      ORDEM_PASSOS[(idx + 6) % 7] ?? "C",
+      atual.alteracao + ((SEMITOM_PASSO[atual.passo] ?? 0) - SEMITOM_PASSO[ORDEM_PASSOS[(idx + 6) % 7] ?? "C"]! + (idx === 0 ? 12 : 0)),
+      atual.oitava - (idx === 0 ? 1 : 0),
+    ],
+  ];
+  const alvo = candidatos
+    .filter(([, alteracao]) => alteracao >= -2 && alteracao <= 2)
+    .sort((a, b) => Math.abs(a[1]) - Math.abs(b[1]))[0];
+  if (!alvo) {
+    throw new Error("Esta nota não tem enarmônico simples (dentro de dobrado bemol/sustenido).");
+  }
+  const [passo, alteracao, oitava] = alvo;
+  aplicarAltura(doc, nota, passo, alteracao, oitava, fifths);
+  if (!filho(nota, "accidental") && alteracao !== alteracaoDaArmadura(fifths, passo)) {
+    const acc = doc.createElement("accidental");
+    acc.textContent = NOME_ACIDENTE[alteracao] ?? "natural";
+    nota.appendChild(acc);
+  }
+  return `${nomeNota(atual.passo, atual.alteracao, atual.oitava)} reescrito como ${nomeNota(passo, alteracao, oitava)} (enarmônico, mesmo som). Ctrl+Z desfaz.`;
 }
 
 /**
@@ -3471,8 +4474,8 @@ export type TipoBarra =
 
 export const ROTULO_BARRA: Record<TipoBarra, string> = {
   simples: "Simples",
-  dupla: "Dupla",
-  final: "Final",
+  dupla: "Dupla (transicional)",
+  final: "Final (fina + grossa)",
   "ritornelo-inicial": "Ritornelo inicial |:",
   "ritornelo-final": "Ritornelo final :|",
   "inicial-e-final": "Inicial + final :|:",
@@ -3769,7 +4772,7 @@ export function aplicarBarra(
   if (temInicial) {
     return `Ritornelo inicial |: ${onde}: é daqui que a repetição recomeça quando o player encontra o :|. Ctrl+Z desfaz.`;
   }
-  return `Barra ${tipo} ${onde}. Ctrl+Z desfaz.`;
+  return `Barra ${ROTULO_BARRA[tipo].toLowerCase()} ${onde}. Ctrl+Z desfaz.`;
 }
 
 /**
@@ -3899,11 +4902,18 @@ export interface CompassoTocado {
 }
 
 /**
- * Ordem dos compassos na execução, respeitando ritornelos e casas:
- * ao chegar no :| volta ao |: correspondente (ou ao início, ou ao fim
- * da repetição anterior), repete o total de vezes definido e depois
+ * Ordem dos compassos na execução, respeitando ritornelos, casas e
+ * saltos (segno/coda/To Coda/D.S./D.C. al Coda/Fine): ao chegar no
+ * :| volta ao |: correspondente (ou ao início, ou ao fim da
+ * repetição anterior), repete o total de vezes definido e depois
  * segue; na última passagem pula a casa 1 (ou 1,2) e toca a casa 2
- * (ou 3). Sem respeitar, é a ordem escrita, compasso a compasso.
+ * (ou 3). No D.S./D.C. volta ao segno/início uma vez; na volta, o
+ * "To Coda" pula para a seção Coda e o Fine encerra — na primeira
+ * passagem os dois são ignorados, como na leitura da folha (ex.:
+ * Marcha Imperial: …casa 2 com D.S. al Coda, volta ao segno, toca
+ * até o To Coda e pula para a CODA). Repetição já cumprida não se
+ * repete de novo na volta do D.S./D.C. Sem respeitar, é a ordem
+ * escrita, compasso a compasso.
  */
 export function ordemDeExecucao(
   doc: Document,
@@ -3915,9 +4925,47 @@ export function ordemDeExecucao(
     compasso: i,
     salto: false,
   }));
-  if (!respeitarRepeticoes || !info.temRepeticoes || total === 0) {
+  // saltos únicos por tipo+compasso (direção repetida em cada voz
+  // da mesma pauta conta uma vez só)
+  const saltos: SaltoInfo[] = [];
+  for (const saltoInfo of informacoes(doc).saltos) {
+    if (
+      !saltos.some(
+        (outro) =>
+          outro.tipo === saltoInfo.tipo &&
+          outro.compasso === saltoInfo.compasso,
+      )
+    ) {
+      saltos.push(saltoInfo);
+    }
+  }
+  if (
+    !respeitarRepeticoes ||
+    total === 0 ||
+    (!info.temRepeticoes && saltos.length === 0)
+  ) {
     return sequencial;
   }
+  const compassoDoSalto = (tipo: SaltoFerramenta) =>
+    saltos.find((saltoInfo) => saltoInfo.tipo === tipo);
+  const segno = compassoDoSalto("segno");
+  const coda = compassoDoSalto("coda");
+  const toCoda = compassoDoSalto("to-coda");
+  const fine = compassoDoSalto("fine");
+  const volta = saltos.find((saltoInfo) =>
+    ["dc", "dc-fine", "dc-coda", "dc-segno-coda", "ds", "ds-fine", "ds-coda"].includes(
+      saltoInfo.tipo,
+    ),
+  );
+  const modoVolta: "fine" | "coda" | "segno-coda" | null = !volta
+    ? null
+    : volta.tipo === "dc-segno-coda"
+      ? "segno-coda"
+      : volta.tipo.endsWith("coda")
+        ? "coda"
+        : volta.tipo.endsWith("fine")
+          ? "fine"
+          : null;
   const iniciais = new Set(
     info.barras
       .filter((b) => b.tipo === "ritornelo-inicial" || b.tipo === "inicial-e-final")
@@ -3967,12 +5015,34 @@ export function ordemDeExecucao(
 
   const ordem: CompassoTocado[] = [];
   const voltasTomadas = new Map<number, number>();
+  const repeticoesCumpridas = new Set<number>();
+  let voltaTomada = false;
+  let pulouParaCoda = false;
   const pilhaInicios: number[] = [0];
   let i = 0;
   let salto = false;
   let guarda = 0;
   const limite = Math.max(1000, total * 40);
   while (i < total && guarda++ < limite) {
+    // pulo para a Coda antes de tocar o compasso: "To Coda" no
+    // começo do compasso, ou o segno no D.C. al Segno e poi la Coda
+    if (voltaTomada && !pulouParaCoda && coda) {
+      const puloToCoda =
+        modoVolta === "coda" &&
+        toCoda !== undefined &&
+        i === toCoda.compasso &&
+        toCoda.posicao <= 0.01;
+      const puloSegno =
+        modoVolta === "segno-coda" &&
+        segno !== undefined &&
+        i === segno.compasso;
+      if (puloToCoda || puloSegno) {
+        pulouParaCoda = true;
+        i = coda.compasso;
+        salto = true;
+        continue;
+      }
+    }
     if (iniciais.has(i) && pilhaInicios[pilhaInicios.length - 1] !== i) {
       pilhaInicios.push(i);
     }
@@ -3982,7 +5052,15 @@ export function ordemDeExecucao(
       const tomadas = grupo?.divisaTraseiro
         ? (voltasTomadas.get(grupo.divisaTraseiro) ?? 0)
         : 0;
-      const passagem = tomadas + 1;
+      // na volta do D.S./D.C., casa de repetição já cumprida toca
+      // direto a última casa, sem repetir o trecho
+      const passagem =
+        voltaTomada &&
+        grupo?.divisaTraseiro !== null &&
+        grupo?.divisaTraseiro !== undefined &&
+        repeticoesCumpridas.has(grupo.divisaTraseiro)
+          ? (grupo?.maiorNumero ?? tomadas + 1)
+          : tomadas + 1;
       if (casa.numeros.length > 0 && !casa.numeros.includes(passagem)) {
         // nesta passagem a casa não toca: pula para depois dela
         i = casa.fim + 1;
@@ -3994,7 +5072,10 @@ export function ordemDeExecucao(
     salto = false;
     const divisa = i + 1;
     const vezes = traseiros.get(divisa);
-    if (vezes !== undefined) {
+    if (
+      vezes !== undefined &&
+      !(voltaTomada && repeticoesCumpridas.has(divisa))
+    ) {
       const tomadas = voltasTomadas.get(divisa) ?? 0;
       if (tomadas < vezes - 1) {
         voltasTomadas.set(divisa, tomadas + 1);
@@ -4005,8 +5086,35 @@ export function ordemDeExecucao(
       // repetição cumprida: a próxima, sem |: próprio, começa daqui;
       // se havia uma repetição externa aberta, volta a valer ela
       voltasTomadas.delete(divisa);
+      repeticoesCumpridas.add(divisa);
       if (pilhaInicios.length > 1) pilhaInicios.pop();
       else pilhaInicios[0] = divisa;
+    }
+    // "To Coda" no meio/fim do compasso: toca o compasso e pula
+    if (
+      voltaTomada &&
+      !pulouParaCoda &&
+      modoVolta === "coda" &&
+      toCoda &&
+      coda &&
+      i === toCoda.compasso &&
+      toCoda.posicao > 0.01
+    ) {
+      pulouParaCoda = true;
+      i = coda.compasso;
+      salto = true;
+      continue;
+    }
+    // Fine encerra na volta do D.S./D.C. al Fine
+    if (voltaTomada && modoVolta === "fine" && fine && i === fine.compasso) {
+      break;
+    }
+    // D.S./D.C.: volta uma vez, ao segno ou ao início
+    if (volta && !voltaTomada && i === volta.compasso) {
+      voltaTomada = true;
+      i = volta.tipo.startsWith("ds") ? (segno?.compasso ?? 0) : 0;
+      salto = true;
+      continue;
     }
     i++;
   }
@@ -5138,13 +6246,57 @@ export function inserirNota(
 }
 
 /**
- * Apaga o elemento selecionado (tecla Delete): nota vira pausa do
- * mesmo valor (o compasso continua fechando), nota de acorde sai do
- * acorde e pausa sai de vez.
+ * Apaga o elemento selecionado (tecla Delete) preenchendo o
+ * compasso com figura de silêncio: nota vira pausa do MESMO valor
+ * na mesma posição (compasso sempre fechando na fórmula, sem
+ * buraco), altura de acorde sai do acorde (as outras continuam
+ * preenchendo o tempo), apojatura sai de vez (não conta tempo) e
+ * pausa apagada é mantida como silêncio — removê-la abriria o
+ * buraco que o Kauan não quer. Falta prévia no compasso/voz
+ * afetado fecha com silêncios (anacruse continua respeitada).
+ * Arco/ligadura cuja ponta foi apagada perde a outra ponta junto,
+ * sem órfão desenhado.
  */
 export function apagarElemento(doc: Document, refs: NotaRef[]): string {
   const info = informacoes(doc);
-  let apagados = 0;
+  const listaPartes = partes(doc);
+  // ordem das notas por parte antes de apagar, para achar a outra
+  // ponta de arco/ligadura que ficou órfã
+  const ordemPorParte = listaPartes.map((parte) =>
+    compassos(parte).flatMap((compasso) => notasDoCompasso(compasso)),
+  );
+  const arcosRemovidos: { parte: number; el: Element; numero: string; tipo: string }[] = [];
+  const ligadurasRemovidas: { parte: number; el: Element; tipo: string; altura: string }[] = [];
+  const registrarSinaisRemovidos = (parte: number, el: Element) => {
+    const notations = filho(el, "notations");
+    if (notations) {
+      for (const slur of filhos(notations, "slur")) {
+        arcosRemovidos.push({
+          parte,
+          el,
+          numero: slur.getAttribute("number") ?? "1",
+          tipo: slur.getAttribute("type") ?? "",
+        });
+      }
+      const pitch = filho(el, "pitch");
+      const altura = pitch
+        ? `${texto(filho(pitch, "step"))}:${texto(filho(pitch, "alter"))}:${texto(filho(pitch, "octave"))}`
+        : "";
+      for (const tied of filhos(notations, "tied")) {
+        ligadurasRemovidas.push({
+          parte,
+          el,
+          tipo: tied.getAttribute("type") ?? "",
+          altura,
+        });
+      }
+    }
+  };
+  const afetados = new Map<string, { parte: number; compasso: number; voz: string }>();
+  let viraramPausa = 0;
+  let pausasMantidas = 0;
+  let alturasDeAcorde = 0;
+  let apojaturas = 0;
   // de trás para frente, para os índices não andarem
   const ordenadas = ordenarRefs(refs).reverse();
   for (const ref of ordenadas) {
@@ -5156,37 +6308,167 @@ export function apagarElemento(doc: Document, refs: NotaRef[]): string {
     );
     const el = elementoNota(doc, ref);
     if (!nota || !el) continue;
+    afetados.set(`${ref.parte}:${ref.compasso}:${nota.voz}`, {
+      parte: ref.parte,
+      compasso: ref.compasso,
+      voz: nota.voz,
+    });
+    if (nota.apojatura) {
+      // não conta tempo: sai de vez, com o arco para a nota real
+      registrarSinaisRemovidos(ref.parte, el);
+      el.remove();
+      apojaturas++;
+      continue;
+    }
+    if (nota.pausa) {
+      // a pausa já é a figura de silêncio que fecha o compasso:
+      // apagar de vez abriria buraco. Fica, sem os sinais dela.
+      registrarSinaisRemovidos(ref.parte, el);
+      const notations = filho(el, "notations");
+      if (notations) notations.remove();
+      for (const beam of filhos(el, "beam")) beam.remove();
+      pausasMantidas++;
+      continue;
+    }
     // nota que abre um acorde: a seguinte traz <chord/> e compartilha
     // o tempo dela. Apagar a primeira virando pausa deixaria o
-    // <chord/> órfão colado numa pausa (e os sinais do acorde
-    // desenhados sem dona clicável) — ela sai de vez, com os sinais,
-    // e a seguinte assume o tempo sem o <chord/>
+    // <chord/> órfão colado numa pausa — ela sai de vez e a seguinte
+    // assume o tempo sem o <chord/> (o acorde continua preenchendo)
     const seguinte = el.nextElementSibling;
     const abreAcorde =
       !nota.acorde &&
       seguinte?.tagName === "note" &&
       filho(seguinte, "chord") !== null;
-    if (nota.acorde || nota.pausa || abreAcorde) {
+    if (nota.acorde || abreAcorde) {
+      registrarSinaisRemovidos(ref.parte, el);
       el.remove();
       if (abreAcorde && seguinte) filho(seguinte, "chord")?.remove();
-    } else {
-      for (const pitch of filhos(el, "pitch")) pitch.remove();
-      for (const acc of filhos(el, "accidental")) acc.remove();
-      for (const tie of filhos(el, "tie")) tie.remove();
-      for (const beam of filhos(el, "beam")) beam.remove();
-      const notations = filho(el, "notations");
-      if (notations) notations.remove();
-      const rest = doc.createElement("rest");
-      el.insertBefore(rest, el.firstChild);
+      alturasDeAcorde++;
+      continue;
     }
-    apagados++;
+    // nota comum: vira figura de silêncio do mesmo valor, no lugar
+    registrarSinaisRemovidos(ref.parte, el);
+    for (const pitch of filhos(el, "pitch")) pitch.remove();
+    for (const acc of filhos(el, "accidental")) acc.remove();
+    for (const tie of filhos(el, "tie")) tie.remove();
+    for (const beam of filhos(el, "beam")) beam.remove();
+    for (const stem of filhos(el, "stem")) stem.remove();
+    for (const notehead of filhos(el, "notehead")) notehead.remove();
+    const notations = filho(el, "notations");
+    if (notations) notations.remove();
+    const rest = doc.createElement("rest");
+    el.insertBefore(rest, el.firstChild);
+    viraramPausa++;
   }
+  const apagados = viraramPausa + pausasMantidas + alturasDeAcorde + apojaturas;
   if (apagados === 0) {
     throw new Error("Selecione uma nota ou pausa para apagar (Delete).");
   }
-  return apagados === 1
-    ? "Elemento apagado (nota vira pausa do mesmo valor). Ctrl+Z desfaz."
-    : `${apagados} elementos apagados (notas viram pausas do mesmo valor). Ctrl+Z desfaz.`;
+  // outra ponta do arco/ligadura apagado sai junto (sem órfão)
+  for (const arco of arcosRemovidos) {
+    if (arco.tipo !== "start" && arco.tipo !== "stop") continue;
+    const ordem = ordemPorParte[arco.parte] ?? [];
+    const posicao = ordem.indexOf(arco.el);
+    const candidatos =
+      arco.tipo === "start"
+        ? ordem.slice(posicao + 1)
+        : ordem.slice(0, posicao).reverse();
+    for (const candidato of candidatos) {
+      if (!candidato.isConnected) continue;
+      const notations = filho(candidato, "notations");
+      const ponta = notations
+        ? filhos(notations, "slur").find(
+            (slur) =>
+              (slur.getAttribute("number") ?? "1") === arco.numero &&
+              slur.getAttribute("type") ===
+                (arco.tipo === "start" ? "stop" : "start"),
+          )
+        : undefined;
+      if (ponta) {
+        ponta.remove();
+        break;
+      }
+    }
+  }
+  for (const ligadura of ligadurasRemovidas) {
+    if (ligadura.tipo !== "start" && ligadura.tipo !== "stop") continue;
+    const ordem = ordemPorParte[ligadura.parte] ?? [];
+    const posicao = ordem.indexOf(ligadura.el);
+    const candidatos =
+      ligadura.tipo === "start"
+        ? ordem.slice(posicao + 1)
+        : ordem.slice(0, posicao).reverse();
+    for (const candidato of candidatos) {
+      if (!candidato.isConnected || filho(candidato, "rest")) continue;
+      const pitch = filho(candidato, "pitch");
+      const altura = pitch
+        ? `${texto(filho(pitch, "step"))}:${texto(filho(pitch, "alter"))}:${texto(filho(pitch, "octave"))}`
+        : "";
+      if (altura !== ligadura.altura) continue;
+      const notations = filho(candidato, "notations");
+      const ponta = notations
+        ? filhos(notations, "tied").find(
+            (tied) =>
+              tied.getAttribute("type") ===
+              (ligadura.tipo === "start" ? "stop" : "start"),
+          )
+        : undefined;
+      if (ponta) {
+        ponta.remove();
+        for (const tie of filhos(candidato, "tie")) {
+          if (
+            tie.getAttribute("type") ===
+            (ligadura.tipo === "start" ? "stop" : "start")
+          ) {
+            tie.remove();
+          }
+        }
+        break;
+      }
+    }
+  }
+  // falta prévia no compasso/voz afetado fecha com silêncios
+  const ctx = novoContextoRefluxo();
+  for (const afetado of afetados.values()) {
+    const parteEl = listaPartes[afetado.parte];
+    if (parteEl) {
+      preencherFalta(doc, parteEl, afetado.compasso, afetado.voz, ctx, {
+        permitirVariasVozes: true,
+      });
+    }
+  }
+  const partesMensagem: string[] = [];
+  if (viraramPausa > 0) {
+    partesMensagem.push(
+      viraramPausa === 1
+        ? "nota apagada virou figura de silêncio do mesmo valor"
+        : `${viraramPausa} notas apagadas viraram figuras de silêncio do mesmo valor`,
+    );
+  }
+  if (pausasMantidas > 0) {
+    partesMensagem.push(
+      pausasMantidas === 1
+        ? "a pausa já é o silêncio que fecha o compasso e foi mantida"
+        : `${pausasMantidas} pausas já são o silêncio que fecha o compasso e foram mantidas`,
+    );
+  }
+  if (alturasDeAcorde > 0) {
+    partesMensagem.push(
+      alturasDeAcorde === 1
+        ? "altura apagada do acorde (o restante continua preenchendo o compasso)"
+        : `${alturasDeAcorde} alturas apagadas de acordes (o restante continua preenchendo o compasso)`,
+    );
+  }
+  if (apojaturas > 0) {
+    partesMensagem.push(
+      apojaturas === 1 ? "apojatura apagada" : `${apojaturas} apojaturas apagadas`,
+    );
+  }
+  if (ctx.preenchidos > EPS_TEMPO) {
+    partesMensagem.push("falta do compasso fechada com silêncios");
+  }
+  const textoMensagem = partesMensagem.join("; ");
+  return `${textoMensagem.charAt(0).toUpperCase()}${textoMensagem.slice(1)} — compasso fechado na fórmula. Ctrl+Z desfaz.`;
 }
 
 /** Apaga todos os sinais das notas selecionadas (Alt+Delete). */
@@ -5223,6 +6505,59 @@ function renumerarCompassos(doc: Document) {
   }
 }
 
+/**
+ * Barra final automática (linha fina + linha grossa, light-heavy):
+ * por padrão ela mora SÓ no último compasso. Ao adicionar/duplicar
+ * compasso no fim (ou apagar o último), ela migra para o novo
+ * último e o antigo fica com barra simples. Final ou transicional
+ * (dupla) marcados à mão no meio pelo painel Barras são escolha do
+ * usuário e nunca são removidos aqui; ritornelo (:|) e casa de vez
+ * também ficam onde estão.
+ */
+function barraDireitaDoCompasso(compasso: Element): Element | null {
+  return (
+    filhos(compasso, "barline").find(
+      (barra) => (barra.getAttribute("location") ?? "right") === "right",
+    ) ?? null
+  );
+}
+
+/** Tira a barra final simples (sem ritornelo nem casa) do compasso. */
+function removerFinalSimples(compasso: Element) {
+  const barra = barraDireitaDoCompasso(compasso);
+  if (!barra) return;
+  if (filho(barra, "repeat") || filho(barra, "ending")) return;
+  if (texto(filho(barra, "bar-style")) !== "light-heavy") return;
+  barra.remove();
+}
+
+/** Garante a barra final no último compasso de cada pauta. */
+function garantirBarraFinalNoUltimo(doc: Document) {
+  for (const parte of partes(doc)) {
+    const ultimo = compassos(parte).at(-1);
+    if (!ultimo) continue;
+    const barra = barraDireitaDoCompasso(ultimo);
+    if (barra) {
+      // ritornelo final :| já fecha a peça; casa mantém o gancho e
+      // só ganha o estilo final
+      if (filho(barra, "repeat")) continue;
+      let estilo = filho(barra, "bar-style");
+      if (!estilo) {
+        estilo = doc.createElement("bar-style");
+        barra.insertBefore(estilo, barra.firstChild);
+      }
+      estilo.textContent = "light-heavy";
+    } else {
+      const nova = doc.createElement("barline");
+      nova.setAttribute("location", "right");
+      const estilo = doc.createElement("bar-style");
+      estilo.textContent = "light-heavy";
+      nova.appendChild(estilo);
+      ultimo.appendChild(nova);
+    }
+  }
+}
+
 /** Novo compasso de pausas depois do compasso indicado, em todas as pautas. */
 export function adicionarCompasso(
   doc: Document,
@@ -5230,10 +6565,12 @@ export function adicionarCompasso(
   formula: { numerador: number; denominador: number },
 ): string {
   const pausas = pausasDoCompasso(formula);
+  let virouUltimo = false;
   for (const parte of partes(doc)) {
     const lista = compassos(parte);
     const referencia = lista[Math.min(depoisDoCompasso, lista.length - 1)];
     if (!referencia) continue;
+    const referenciaEraUltima = referencia === lista[lista.length - 1];
     const divisions = divisionsDaParte(
       parte,
       Math.min(depoisDoCompasso, lista.length - 1),
@@ -5257,22 +6594,38 @@ export function adicionarCompasso(
       novo.appendChild(nota);
     }
     parte.insertBefore(novo, referencia.nextSibling);
+    if (referenciaEraUltima) {
+      // a barra final automática migra para o compasso novo
+      removerFinalSimples(referencia);
+      virouUltimo = true;
+    }
   }
+  if (virouUltimo) garantirBarraFinalNoUltimo(doc);
   renumerarCompassos(doc);
   return `Compasso novo inserido depois do compasso ${depoisDoCompasso + 1}, com pausas para preencher. Ctrl+Z desfaz.`;
 }
 
 /** Duplica o compasso indicado em todas as pautas. */
 export function duplicarCompasso(doc: Document, compasso: number): string {
+  let virouUltimo = false;
   for (const parte of partes(doc)) {
-    const original = compassos(parte)[compasso];
+    const lista = compassos(parte);
+    const original = lista[compasso];
     if (!original) continue;
+    const originalEraUltimo = compasso === lista.length - 1;
     const copia = original.cloneNode(true) as Element;
-    // a cópia não repete atributos de abertura nem barra final
+    // a cópia não repete atributos de abertura nem as barras do
+    // original (final, ritornelo e casa não se duplicam sozinhos)
     for (const attr of filhos(copia, "attributes")) attr.remove();
     for (const dir of filhos(copia, "direction")) dir.remove();
+    for (const barra of filhos(copia, "barline")) barra.remove();
     parte.insertBefore(copia, original.nextSibling);
+    if (originalEraUltimo) {
+      removerFinalSimples(original);
+      virouUltimo = true;
+    }
   }
+  if (virouUltimo) garantirBarraFinalNoUltimo(doc);
   renumerarCompassos(doc);
   return `Compasso ${compasso + 1} duplicado. Ctrl+Z desfaz.`;
 }
@@ -5283,9 +6636,12 @@ export function apagarCompasso(doc: Document, compasso: number): string {
   if (total <= 1) {
     throw new Error("A partitura precisa de pelo menos um compasso.");
   }
+  const apagouUltimo = compasso === total - 1;
   for (const parte of partes(doc)) {
     compassos(parte)[compasso]?.remove();
   }
+  // apagou o último: a barra final passa para o novo último
+  if (apagouUltimo) garantirBarraFinalNoUltimo(doc);
   renumerarCompassos(doc);
   return `Compasso ${compasso + 1} apagado de todas as pautas. Ctrl+Z desfaz.`;
 }

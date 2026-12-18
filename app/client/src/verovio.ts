@@ -202,16 +202,27 @@ function levantarArcadasDoc(doc: Document): boolean {
       );
       if (ys.length > 0) topo = Math.min(topo, ...ys);
     }
+    // Só arcada (⊓/∨) e staccato sobem acima da cabeça/haste —
+    // staccato acima da figura, sem confundir com o ponto de
+    // aumento ao lado da cabeça. Acento/marcato/tenuto/
+    // staccatissimo ficam do lado em que o Verovio os pôs (lado da
+    // cabeça: haste para cima, acento > embaixo da pauta). Levantar
+    // tudo juntava o acento com a arcada ∨ do mesmo lado e os dois
+    // viravam a mesma coisa, de ponta-cabeça (Marcha Imperial).
+    let levantados = 0;
     for (const uso of Array.from(nota.querySelectorAll("g.artic > use"))) {
       const href =
         uso.getAttribute("xlink:href") ?? uso.getAttribute("href") ?? "";
-      if (!/#E61[02]-/.test(href)) continue;
+      const glifo = /#([A-Z0-9]+)-/.exec(href)?.[1] ?? "";
+      if (!["E610", "E612", "E4A2", "E4A3"].includes(glifo)) continue;
       const pos = translate(uso);
       if (!pos) continue;
       // a origem do glifo é a base do sinal; ele precisa terminar
-      // acima da ponta da haste/cabeça, com folga
-      const alvo = topo - 90;
+      // acima da ponta da haste/cabeça, com folga; sinais empilhados
+      // sobem um degrau cada um para não se sobrepor
+      const alvo = topo - 90 - levantados * 170;
       if (pos[1] > alvo) {
+        levantados++;
         const transform = uso.getAttribute("transform") ?? "";
         uso.setAttribute(
           "transform",
@@ -225,15 +236,6 @@ function levantarArcadasDoc(doc: Document): boolean {
     }
   }
   return mudou;
-}
-
-function levantarArcadas(svg: string): string {
-  if (!svg.includes("E610") && !svg.includes("E612")) return svg;
-  const doc = new DOMParser().parseFromString(svg, "image/svg+xml");
-  if (doc.getElementsByTagName("parsererror").length > 0) return svg;
-  return levantarArcadasDoc(doc)
-    ? new XMLSerializer().serializeToString(doc)
-    : svg;
 }
 
 // ---------- sinais clicáveis na folha ----------
@@ -254,6 +256,8 @@ export type TipoSinalDesenho =
   | "fermata"
   | "respiracao"
   | "staccato"
+  | "staccatissimo"
+  | "caesura"
   | "acento"
   | "tenuto"
   | "marcato"
@@ -262,7 +266,10 @@ export type TipoSinalDesenho =
   | "ponto"
   | "ligadura"
   | "arco"
+  | "ornamento"
+  | "glissando"
   | "dinamica"
+  | "salto"
   | "regulador-crescendo"
   | "regulador-diminuendo";
 
@@ -274,6 +281,9 @@ const SINAL_POR_GLIFO: Record<string, TipoSinalDesenho> = {
   E4A1: "acento",
   E4A2: "staccato",
   E4A3: "staccato",
+  E4A6: "staccatissimo",
+  E4A7: "staccatissimo",
+  E4D1: "caesura",
   E4A4: "tenuto",
   E4A5: "tenuto",
   E4AC: "marcato",
@@ -345,7 +355,11 @@ function mapasSinaisDoMei(
       if (el.tagName === "fermata") {
         const inicio = (el.getAttribute("startid") ?? "").replace(/^#/, "");
         if (PADRAO_ID_NOTA.test(inicio)) mapas.fermata.set(id, inicio);
-      } else if (el.tagName === "slur" || el.tagName === "tie") {
+      } else if (
+        el.tagName === "slur" ||
+        el.tagName === "tie" ||
+        el.tagName === "gliss"
+      ) {
         const inicio = (el.getAttribute("startid") ?? "").replace(/^#/, "");
         const fim = (el.getAttribute("endid") ?? "").replace(/^#/, "");
         if (PADRAO_ID_NOTA.test(inicio) && PADRAO_ID_NOTA.test(fim)) {
@@ -437,6 +451,8 @@ const ROTULO_SINAL_DESENHO: Record<TipoSinalDesenho, string> = {
   fermata: "Fermata",
   respiracao: "Vírgula de respiração",
   staccato: "Staccato",
+  staccatissimo: "Staccatissimo",
+  caesura: "Cesura",
   acento: "Acento",
   tenuto: "Tenuto",
   marcato: "Marcato",
@@ -445,7 +461,10 @@ const ROTULO_SINAL_DESENHO: Record<TipoSinalDesenho, string> = {
   ponto: "Ponto de aumento",
   ligadura: "Ligadura de prolongação",
   arco: "Arco de frase",
+  ornamento: "Ornamento",
+  glissando: "Glissando",
   dinamica: "Dinâmica",
+  salto: "Salto",
   "regulador-crescendo": "Regulador crescendo",
   "regulador-diminuendo": "Regulador diminuendo",
 };
@@ -454,7 +473,13 @@ function anotarSinal(
   grupo: Element,
   tipo: TipoSinalDesenho,
   nota: string,
-  extra?: { fim?: string; dinamica?: string; regulador?: string },
+  extra?: {
+    fim?: string;
+    dinamica?: string;
+    regulador?: string;
+    salto?: string;
+    lado?: "above" | "below";
+  },
 ) {
   grupo.classList.add("sinal-clicavel");
   grupo.setAttribute("data-sinal", tipo);
@@ -462,6 +487,8 @@ function anotarSinal(
   if (extra?.fim) grupo.setAttribute("data-nota-fim", extra.fim);
   if (extra?.dinamica) grupo.setAttribute("data-dinamica", extra.dinamica);
   if (extra?.regulador) grupo.setAttribute("data-regulador", extra.regulador);
+  if (extra?.salto) grupo.setAttribute("data-salto", extra.salto);
+  if (extra?.lado) grupo.setAttribute("data-lado", extra.lado);
   // nome acessível do sinal (compasso da nota dona ou da dinâmica)
   const compasso = nota
     ? Number(PADRAO_ID_NOTA.exec(nota)?.[2] ?? "0") + 1
@@ -472,9 +499,26 @@ function anotarSinal(
       ) + 1;
   grupo.setAttribute("role", "button");
   grupo.setAttribute("tabindex", "-1");
+  const NOME_SALTO_DESENHO: Record<string, string> = {
+    segno: "Sinal (segno)",
+    coda: "Coda",
+    "to-coda": "To Coda",
+    fine: "Fine",
+    dc: "D.C.",
+    "dc-fine": "D.C. al Fine",
+    "dc-coda": "D.C. al Coda",
+    "dc-segno-coda": "D.C. al Segno e poi la Coda",
+    ds: "D.S.",
+    "ds-fine": "D.S. al Fine",
+    "ds-coda": "D.S. al Coda",
+  };
   grupo.setAttribute(
     "aria-label",
-    `${ROTULO_SINAL_DESENHO[tipo]} do compasso ${compasso}`,
+    `${
+      tipo === "salto" && extra?.salto
+        ? (NOME_SALTO_DESENHO[extra.salto] ?? "Salto")
+        : ROTULO_SINAL_DESENHO[tipo]
+    } do compasso ${compasso}`,
   );
 }
 
@@ -518,19 +562,419 @@ function centroNotaDesenhada(
   return cabeca ? cabeca[0] + 90 : null;
 }
 
+interface CaixaDinamica {
+  grupo: Element;
+  esquerda: number;
+  direita: number;
+  centroY: number;
+  /** dinâmica escrita acima da pauta (ex.: vocal): não desce para a faixa */
+  acimaDaPauta: boolean;
+  /** glifos da dinâmica, para reconhecer duplicada de outra pauta */
+  assinatura: string;
+  /** duplicada idêntica no mesmo ponto: não se desenha sobreposta */
+  oculta: boolean;
+}
+
+interface SistemaDesenho {
+  el: Element;
+  compassoMin: number;
+  compassoMax: number;
+  esquerda: number;
+  direita: number;
+  topoPautas: number;
+  baseUltimaPauta: number;
+  espacoPauta: number;
+  topoObjetos: number;
+  fundoObjetos: number;
+  dinamicas: CaixaDinamica[];
+  centroFaixa: number | null;
+  faixas: { x1: number; x2: number; centroY: number }[];
+  fundoFaixa: number;
+}
+
+/** Coordenadas Y dos pontos de um caminho SVG (M/L/C/S/Q/T/A/H/V). */
+function ysDoCaminho(d: string): number[] {
+  const tokens =
+    d.match(/[MLHVCSQTAZmlhvcsqtaz]|-?\d*\.?\d+(?:e[-+]?\d+)?/g) ?? [];
+  const ys: number[] = [];
+  let i = 0;
+  let comando = "";
+  let x = 0;
+  let y = 0;
+  while (i < tokens.length) {
+    const token = tokens[i] ?? "";
+    if (/^[A-Za-z]$/.test(token)) {
+      comando = token;
+      i++;
+      if (comando === "Z" || comando === "z") comando = "";
+      continue;
+    }
+    if (!comando) break;
+    const relativo = comando === comando.toLowerCase();
+    const tipo = comando.toUpperCase();
+    const quantos =
+      tipo === "H" || tipo === "V"
+        ? 1
+        : tipo === "C"
+          ? 6
+          : tipo === "S" || tipo === "Q"
+            ? 4
+            : tipo === "A"
+              ? 7
+              : 2;
+    const numeros = tokens.slice(i, i + quantos).map(Number);
+    if (numeros.length < quantos || numeros.some((n) => Number.isNaN(n))) {
+      break;
+    }
+    i += quantos;
+    const ajusteY = relativo ? y : 0;
+    if (tipo === "H") {
+      x = relativo ? x + (numeros[0] ?? 0) : (numeros[0] ?? 0);
+    } else if (tipo === "V") {
+      y = ajusteY + (numeros[0] ?? 0);
+      ys.push(y);
+    } else if (tipo === "A") {
+      x = relativo ? x + (numeros[5] ?? 0) : (numeros[5] ?? 0);
+      y = ajusteY + (numeros[6] ?? 0);
+      ys.push(y);
+    } else {
+      // pares (x, y): todos os Y do segmento, inclusive controles
+      for (let p = 1; p < quantos; p += 2) {
+        ys.push(ajusteY + (numeros[p] ?? 0));
+      }
+      x = relativo ? x + (numeros[quantos - 2] ?? 0) : (numeros[quantos - 2] ?? 0);
+      y = ajusteY + (numeros[quantos - 1] ?? 0);
+      if (tipo === "M") comando = relativo ? "l" : "L";
+    }
+  }
+  return ys;
+}
+
+/**
+ * Extremos verticais do que está desenhado dentro de um grupo
+ * (cabeça, haste, feixe, arco, linha suplementar…), sem contar os
+ * alvos invisíveis de toque nem dinâmica/regulador. Glifo (use)
+ * conta com meia altura em volta da origem.
+ */
+function extremosY(raiz: Element): { topo: number; fundo: number } | null {
+  let topo = Number.POSITIVE_INFINITY;
+  let fundo = Number.NEGATIVE_INFINITY;
+  const considerar = (valor: number) => {
+    if (!Number.isFinite(valor)) return;
+    topo = Math.min(topo, valor);
+    fundo = Math.max(fundo, valor);
+  };
+  for (const el of Array.from(
+    raiz.querySelectorAll("path, use, ellipse, polyline, line, rect, text"),
+  )) {
+    if (
+      el.classList.contains("sinal-alvo") ||
+      el.classList.contains("nota-alvo") ||
+      el.closest("g.dynam, g.hairpin")
+    ) {
+      continue;
+    }
+    if (el.tagName === "path") {
+      for (const valorY of ysDoCaminho(el.getAttribute("d") ?? "")) {
+        considerar(valorY);
+      }
+    } else if (el.tagName === "use") {
+      const pos = translateDe(el);
+      if (pos) {
+        considerar(pos[1] - 120);
+        considerar(pos[1] + 120);
+      }
+    } else if (el.tagName === "ellipse") {
+      const cy = Number(el.getAttribute("cy"));
+      const ry = Number(el.getAttribute("ry")) || 0;
+      considerar(cy - ry);
+      considerar(cy + ry);
+    } else if (el.tagName === "polyline") {
+      const pontos = (el.getAttribute("points") ?? "")
+        .trim()
+        .split(/[\s,]+/)
+        .map(Number);
+      for (let p = 1; p < pontos.length; p += 2) considerar(pontos[p] ?? NaN);
+    } else if (el.tagName === "line") {
+      considerar(Number(el.getAttribute("y1")));
+      considerar(Number(el.getAttribute("y2")));
+    } else if (el.tagName === "rect") {
+      const inicioY = Number(el.getAttribute("y"));
+      considerar(inicioY);
+      considerar(inicioY + (Number(el.getAttribute("height")) || 0));
+    } else if (el.tagName === "text") {
+      considerar(Number(el.getAttribute("y")));
+    }
+  }
+  return Number.isFinite(topo) ? { topo, fundo } : null;
+}
+
+function caixaDinamica(
+  grupo: Element,
+  topoPautas: number,
+): CaixaDinamica | null {
+  const posicoes = Array.from(grupo.querySelectorAll("use"))
+    .map((uso) => translateDe(uso))
+    .filter((pos): pos is [number, number] => pos !== null);
+  if (posicoes.length === 0) return null;
+  const esquerda = Math.min(...posicoes.map((pos) => pos[0]));
+  // largura aproximada de cada glifo de dinâmica (p, f, m…)
+  const direita = Math.max(...posicoes.map((pos) => pos[0])) + 300;
+  // a origem do glifo fica perto da linha de base; o centro visual
+  // da dinâmica está um pouco acima dela
+  const centroY = Math.max(...posicoes.map((pos) => pos[1])) - 170;
+  const assinatura = Array.from(grupo.querySelectorAll("use"))
+    .map(
+      (uso) =>
+        uso.getAttribute("xlink:href") ?? uso.getAttribute("href") ?? "",
+    )
+    .join(" ");
+  return {
+    grupo,
+    esquerda,
+    direita,
+    centroY,
+    acimaDaPauta: centroY < topoPautas - 100,
+    assinatura,
+    oculta: false,
+  };
+}
+
+/** Desce/sobe a dinâmica desenhada (glifo + alvo de toque) para a faixa. */
+function moverDinamica(caixa: CaixaDinamica, centroAlvo: number) {
+  const dy = centroAlvo - caixa.centroY;
+  if (Math.abs(dy) < 1) return;
+  for (const uso of Array.from(caixa.grupo.querySelectorAll("use"))) {
+    const transform = uso.getAttribute("transform") ?? "";
+    uso.setAttribute(
+      "transform",
+      transform.replace(
+        /translate\((-?[\d.]+)[, ]+(-?[\d.]+)\)/,
+        (_trecho, tx: string, ty: string) =>
+          `translate(${tx}, ${Math.round(Number(ty) + dy)})`,
+      ),
+    );
+  }
+  for (const alvo of Array.from(
+    caixa.grupo.querySelectorAll("circle.sinal-alvo"),
+  )) {
+    alvo.setAttribute(
+      "cy",
+      String(Math.round((Number(alvo.getAttribute("cy")) || 0) + dy)),
+    );
+  }
+  caixa.centroY = centroAlvo;
+}
+
+/** Geometria de um sistema: pautas, objetos e dinâmicas desenhadas. */
+function informacaoSistema(el: Element): SistemaDesenho | null {
+  const compassosSistema = Array.from(el.querySelectorAll("g.measure"));
+  if (compassosSistema.length === 0) return null;
+  let compassoMin = Number.POSITIVE_INFINITY;
+  let compassoMax = Number.NEGATIVE_INFINITY;
+  for (const nota of Array.from(el.querySelectorAll("g.note, g.rest"))) {
+    const m = PADRAO_ID_NOTA.exec(nota.getAttribute("id") ?? "");
+    if (!m) continue;
+    const compasso = Number(m[2]);
+    compassoMin = Math.min(compassoMin, compasso);
+    compassoMax = Math.max(compassoMax, compasso);
+  }
+  if (!Number.isFinite(compassoMin)) return null;
+  let esquerda = Number.POSITIVE_INFINITY;
+  let direita = Number.NEGATIVE_INFINITY;
+  let topoPautas = Number.POSITIVE_INFINITY;
+  let baseUltimaPauta = Number.NEGATIVE_INFINITY;
+  let espacoPauta = 180;
+  for (const compassoEl of compassosSistema) {
+    for (const pauta of Array.from(
+      compassoEl.querySelectorAll(":scope > g.staff"),
+    )) {
+      const geometria = geometriaPauta(pauta);
+      if (!geometria) continue;
+      esquerda = Math.min(esquerda, geometria.esquerda);
+      direita = Math.max(direita, geometria.direita);
+      topoPautas = Math.min(topoPautas, geometria.topo);
+      if (geometria.base >= baseUltimaPauta) {
+        baseUltimaPauta = geometria.base;
+        if (geometria.base > geometria.topo) {
+          espacoPauta = (geometria.base - geometria.topo) / 4;
+        }
+      }
+    }
+  }
+  if (!Number.isFinite(esquerda) || !Number.isFinite(baseUltimaPauta)) {
+    return null;
+  }
+  // último objeto do sistema: nota grave abaixo da pauta, haste,
+  // feixe, arco, ligadura, linha suplementar — o regulador e a
+  // dinâmica moram abaixo dele, nunca em cima das notas
+  let topoObjetos = topoPautas;
+  let fundoObjetos = baseUltimaPauta;
+  for (const grupo of Array.from(
+    el.querySelectorAll(
+      "g.note, g.rest, g.chord, g.beam, g.slur, g.tie, g.stem, " +
+        "g.ledgerLines, g.arpeg, g.tuplet, g.octave",
+    ),
+  )) {
+    const extremos = extremosY(grupo);
+    if (!extremos) continue;
+    topoObjetos = Math.min(topoObjetos, extremos.topo);
+    fundoObjetos = Math.max(fundoObjetos, extremos.fundo);
+  }
+  const dinamicas = Array.from(el.querySelectorAll("g.dynam"))
+    .map((grupo) => caixaDinamica(grupo, topoPautas))
+    .filter((caixa): caixa is CaixaDinamica => caixa !== null);
+  return {
+    el,
+    compassoMin,
+    compassoMax,
+    esquerda,
+    direita,
+    topoPautas,
+    baseUltimaPauta,
+    espacoPauta,
+    topoObjetos,
+    fundoObjetos,
+    dinamicas,
+    centroFaixa: null,
+    faixas: [],
+    fundoFaixa: 0,
+  };
+}
+
+/**
+ * Centro da faixa de dinâmica/regulador do sistema: abaixo da
+ * última pauta e abaixo do último objeto desenhado. Se já há
+ * dinâmica abaixo da última pauta, a faixa é a linha dela (quando
+ * ela está abaixo dos objetos).
+ */
+function centroFaixaSistema(sistema: SistemaDesenho, abertura: number): number {
+  if (sistema.centroFaixa !== null) return sistema.centroFaixa;
+  const minimo = Math.max(
+    sistema.baseUltimaPauta + sistema.espacoPauta * 1.9,
+    sistema.fundoObjetos + abertura + sistema.espacoPauta * 0.6,
+  );
+  const abaixo = sistema.dinamicas.filter(
+    (din) => !din.acimaDaPauta && din.centroY > sistema.baseUltimaPauta,
+  );
+  const centro =
+    abaixo.length > 0
+      ? Math.max(minimo, ...abaixo.map((din) => din.centroY))
+      : minimo;
+  sistema.centroFaixa = centro;
+  return centro;
+}
+
+/**
+ * Põe na faixa as dinâmicas do trecho do regulador (abertura, meio
+ * e fechamento), para o sinal ficar na frente delas na mesma
+ * linha. Dinâmica fora do trecho fica onde o Verovio pôs; dinâmica
+ * repetida em cada pauta no mesmo ponto (ex.: mf nas 4 vozes) não
+ * se desenha empilhada — fica uma, as outras somem só do desenho.
+ */
+function alinharDinamicasDoTrecho(
+  sistema: SistemaDesenho,
+  xInicio: number,
+  xFim: number,
+  centroFaixa: number,
+) {
+  const margem = sistema.espacoPauta * 2;
+  const vistas = new Set<string>();
+  for (const din of sistema.dinamicas) {
+    if (din.acimaDaPauta || din.oculta) continue;
+    if (din.direita < xInicio - margem || din.esquerda > xFim + margem) {
+      continue;
+    }
+    const chave = `${din.assinatura}:${Math.round(din.esquerda / sistema.espacoPauta)}`;
+    if (vistas.has(chave)) {
+      din.grupo.setAttribute("display", "none");
+      din.oculta = true;
+      continue;
+    }
+    vistas.add(chave);
+    moverDinamica(din, centroFaixa);
+  }
+}
+
+/**
+ * Se a faixa de dinâmica/regulador invade o sistema seguinte (ou o
+ * fim da página), empurra os sistemas de baixo e estica a folha —
+ * o sinal nunca fica cortado nem em cima do próximo sistema.
+ */
+function ajustarEspacoAbaixo(doc: Document, sistemas: SistemaDesenho[]) {
+  if (sistemas.length === 0) return;
+  const deslocamentos = sistemas.map(() => 0);
+  for (let i = 0; i < sistemas.length - 1; i++) {
+    const atual = sistemas[i];
+    const proximo = sistemas[i + 1];
+    if (!atual || !proximo) continue;
+    deslocamentos[i + 1] = Math.max(
+      deslocamentos[i + 1] ?? 0,
+      deslocamentos[i] ?? 0,
+    );
+    if (atual.fundoFaixa > 0) {
+      const necessario =
+        atual.fundoFaixa +
+        (deslocamentos[i] ?? 0) +
+        atual.espacoPauta * 0.8 -
+        proximo.topoObjetos;
+      if (necessario > (deslocamentos[i + 1] ?? 0)) {
+        deslocamentos[i + 1] = necessario;
+      }
+    }
+  }
+  sistemas.forEach((sistema, i) => {
+    const dy = deslocamentos[i] ?? 0;
+    if (dy > 0 && sistema.el.tagName === "g") {
+      const transform = sistema.el.getAttribute("transform");
+      sistema.el.setAttribute(
+        "transform",
+        `${transform ? `${transform} ` : ""}translate(0 ${Math.round(dy)})`,
+      );
+    }
+  });
+  const raiz = doc.documentElement;
+  const partesViewBox = (raiz.getAttribute("viewBox") ?? "")
+    .trim()
+    .split(/[\s,]+/)
+    .map(Number);
+  if (partesViewBox.length !== 4 || partesViewBox.some((n) => !Number.isFinite(n))) {
+    return;
+  }
+  const [vx = 0, vy = 0, vw = 0, vh = 0] = partesViewBox;
+  let fundoNecessario = vy + vh + (deslocamentos.at(-1) ?? 0);
+  sistemas.forEach((sistema, i) => {
+    if (sistema.fundoFaixa > 0) {
+      fundoNecessario = Math.max(
+        fundoNecessario,
+        sistema.fundoFaixa + (deslocamentos[i] ?? 0) + sistema.espacoPauta,
+      );
+    }
+  });
+  if (fundoNecessario > vy + vh) {
+    raiz.setAttribute(
+      "viewBox",
+      `${vx} ${vy} ${vw} ${Math.round(fundoNecessario - vy)}`,
+    );
+  }
+}
+
 /**
  * Desenha os reguladores (< e >) por cima do desenho do Verovio.
- * O Verovio põe o hairpin abaixo da pauta âncora (entre a clave de
- * sol e a clave de dó, como no livro), mas não continua o sinal
- * depois da quebra de sistema/página — um regulador longo some no
- * meio. Aqui cada sistema que o regulador atravessa ganha o seu
- * segmento, na faixa entre a pauta âncora e a pauta seguinte, da
- * coluna da primeira nota selecionada à da última, com a abertura
- * interpolada: no >, abertura maior na primeira nota e ponta na
- * última; no <, ponta na primeira e abertura na última. Cada
- * segmento é clicável (mesmo data-regulador). Devolve as chaves
- * dos reguladores desenhados; o hairpin original deles sai da
- * folha para não desenhar dobrado.
+ * Posição (pedido do Kauan, como no Estudo de corda sol e na
+ * referência de dinâmica da UFMA): abaixo do último objeto do
+ * sistema — nunca em cima das notas/hastes —, na mesma faixa da
+ * dinâmica, começando na frente da dinâmica de abertura e
+ * terminando antes da de fechamento (dinâmica no meio abre um
+ * vão no sinal). O Verovio não continua o hairpin depois da
+ * quebra de sistema/página, então cada sistema que o regulador
+ * atravessa ganha o seu segmento, da coluna da primeira nota
+ * selecionada à da última, com a abertura interpolada: no >,
+ * abertura maior na primeira nota e ponta na última; no <, ponta
+ * na primeira e abertura na última. Cada segmento é clicável
+ * (mesmo data-regulador). Devolve as chaves dos reguladores
+ * desenhados; o hairpin original deles sai da folha para não
+ * desenhar dobrado.
  */
 function desenharReguladores(
   doc: Document,
@@ -538,107 +982,117 @@ function desenharReguladores(
 ): Set<string> {
   const desenhados = new Set<string>();
   if (reguladores.length === 0) return desenhados;
-  const sistemas = Array.from(doc.querySelectorAll("g.system"));
+  const gruposSistema = Array.from(doc.querySelectorAll("g.system"));
   const recipientes: Element[] =
-    sistemas.length > 0 ? sistemas : [doc.documentElement];
+    gruposSistema.length > 0 ? gruposSistema : [doc.documentElement];
+  const sistemas = recipientes
+    .map((el) => informacaoSistema(el))
+    .filter((sistema): sistema is SistemaDesenho => sistema !== null);
   for (const reg of reguladores) {
     const inicioAbs = reg.compassoInicio + reg.posicaoInicio / 4;
     const fimAbs = reg.compassoFim + reg.posicaoFim / 4;
     const duracao = fimAbs - inicioAbs;
     if (duracao <= 0) continue;
     let segmentos = 0;
-    for (const sistema of recipientes) {
-      const compassosSistema = Array.from(
-        sistema.querySelectorAll("g.measure"),
-      );
-      if (compassosSistema.length === 0) continue;
-      // compassos deste sistema, pelos ids das notas desenhadas
-      let compassoMin = Number.POSITIVE_INFINITY;
-      let compassoMax = Number.NEGATIVE_INFINITY;
-      for (const nota of Array.from(
-        sistema.querySelectorAll("g.note, g.rest"),
-      )) {
-        const m = PADRAO_ID_NOTA.exec(nota.getAttribute("id") ?? "");
-        if (!m) continue;
-        const compasso = Number(m[2]);
-        compassoMin = Math.min(compassoMin, compasso);
-        compassoMax = Math.max(compassoMax, compasso);
-      }
-      if (!Number.isFinite(compassoMin)) continue;
-      if (compassoMax < reg.compassoInicio || compassoMin > reg.compassoFim) {
+    for (const sistema of sistemas) {
+      if (
+        sistema.compassoMax < reg.compassoInicio ||
+        sistema.compassoMin > reg.compassoFim
+      ) {
         continue;
       }
-      // geometria: pauta âncora e a seguinte, no primeiro compasso
-      // do sistema que as tenha; largura total do sistema
-      let ancora: GeometriaPauta | null = null;
-      let seguinte: GeometriaPauta | null = null;
-      let esquerdaSistema = Number.POSITIVE_INFINITY;
-      let direitaSistema = Number.NEGATIVE_INFINITY;
-      for (const compassoEl of compassosSistema) {
-        const pautas = Array.from(
-          compassoEl.querySelectorAll(":scope > g.staff"),
-        );
-        const geometrias = pautas.map(geometriaPauta);
-        for (const g of geometrias) {
-          if (!g) continue;
-          esquerdaSistema = Math.min(esquerdaSistema, g.esquerda);
-          direitaSistema = Math.max(direitaSistema, g.direita);
-        }
-        if (!ancora) {
-          ancora = geometrias[reg.parte] ?? null;
-          seguinte = geometrias[reg.parte + 1] ?? null;
-        }
-      }
-      if (!ancora || !Number.isFinite(esquerdaSistema)) continue;
-      const centroY = seguinte
-        ? (ancora.base + seguinte.topo) / 2
-        : ancora.base + 340;
-      const aberturaCheia = seguinte
-        ? Math.min(190, Math.max(80, (seguinte.topo - ancora.base) * 0.14))
-        : 160;
-      const comecaAqui = reg.compassoInicio >= compassoMin;
-      const terminaAqui = reg.compassoFim <= compassoMax;
+      const aberturaCheia = Math.min(
+        200,
+        Math.max(90, sistema.espacoPauta * 0.85),
+      );
+      const centroBase = centroFaixaSistema(sistema, aberturaCheia);
+      const comecaAqui = reg.compassoInicio >= sistema.compassoMin;
+      const terminaAqui = reg.compassoFim <= sistema.compassoMax;
       const xInicio = comecaAqui
-        ? (centroNotaDesenhada(sistema, reg.refInicio) ??
-          esquerdaSistema + 80)
-        : esquerdaSistema + 80;
-      const xFim = terminaAqui
-        ? (centroNotaDesenhada(sistema, reg.refFim) ?? direitaSistema - 80)
-        : direitaSistema - 80;
+        ? (centroNotaDesenhada(sistema.el, reg.refInicio) ??
+          sistema.esquerda + 80)
+        : sistema.esquerda + 80;
+      let xFim = terminaAqui
+        ? (centroNotaDesenhada(sistema.el, reg.refFim) ??
+          sistema.direita - 80)
+        : sistema.direita - 80;
+      if (xFim - xInicio < 160) {
+        xFim = Math.min(sistema.direita - 40, xInicio + 160);
+      }
       if (xFim - xInicio < 60) continue;
+      alinharDinamicasDoTrecho(sistema, xInicio, xFim, centroBase);
+      // regulador que cruza outro no mesmo trecho desce uma faixa,
+      // para os dois não se desenharem um em cima do outro
+      let centroY = centroBase;
+      while (
+        sistema.faixas.some(
+          (faixa) =>
+            xInicio < faixa.x2 &&
+            xFim > faixa.x1 &&
+            Math.abs(centroY - faixa.centroY) < aberturaCheia * 2,
+        )
+      ) {
+        centroY += aberturaCheia * 2 + sistema.espacoPauta * 0.4;
+      }
+      sistema.faixas.push({ x1: xInicio, x2: xFim, centroY });
+      sistema.fundoFaixa = Math.max(
+        sistema.fundoFaixa,
+        centroY + aberturaCheia,
+      );
+      // na frente da dinâmica: o sinal não atravessa o glifo dela —
+      // começa depois da de abertura, termina antes da de
+      // fechamento e abre vão em volta de dinâmica no meio
+      let intervalos: [number, number][] = [[xInicio, xFim]];
+      for (const din of sistema.dinamicas) {
+        if (din.acimaDaPauta || din.oculta) continue;
+        const corteInicio = din.esquerda - sistema.espacoPauta * 0.5;
+        const corteFim = din.direita + sistema.espacoPauta * 0.5;
+        intervalos = intervalos.flatMap(([a, b]): [number, number][] => {
+          if (corteFim <= a || corteInicio >= b) return [[a, b]];
+          const partes: [number, number][] = [];
+          if (corteInicio - a >= 50) partes.push([a, corteInicio]);
+          if (b - corteFim >= 50) partes.push([corteFim, b]);
+          return partes;
+        });
+      }
+      if (intervalos.length === 0) intervalos = [[xInicio, xFim]];
       const fracao = (abs: number) =>
         Math.min(1, Math.max(0, (abs - inicioAbs) / duracao));
-      const fracaoInicio = comecaAqui ? 0 : fracao(compassoMin);
-      const fracaoFim = terminaAqui ? 1 : fracao(compassoMax + 1);
-      const abertura = (fracaoTrecho: number) =>
-        reg.tipo === "diminuendo"
+      const fracaoInicio = comecaAqui ? 0 : fracao(sistema.compassoMin);
+      const fracaoFim = terminaAqui ? 1 : fracao(sistema.compassoMax + 1);
+      const aberturaEm = (x: number) => {
+        const fracaoTrecho =
+          fracaoInicio +
+          (fracaoFim - fracaoInicio) * ((x - xInicio) / (xFim - xInicio));
+        return reg.tipo === "diminuendo"
           ? aberturaCheia * (1 - fracaoTrecho)
           : aberturaCheia * fracaoTrecho;
-      const aberturaInicio = abertura(fracaoInicio);
-      const aberturaFim = abertura(fracaoFim);
+      };
       const grupo = doc.createElementNS(NS_SVG, "g");
       grupo.setAttribute("class", "hairpin");
-      const linhas: [number, number, number, number][] = [
-        [xInicio, centroY - aberturaInicio, xFim, centroY - aberturaFim],
-        [xInicio, centroY + aberturaInicio, xFim, centroY + aberturaFim],
-      ];
-      for (const [x1, y1, x2, y2] of linhas) {
-        const alvo = doc.createElementNS(NS_SVG, "path");
-        alvo.setAttribute("class", "sinal-alvo");
-        alvo.setAttribute("d", `M${Math.round(x1)} ${Math.round(y1)} L${Math.round(x2)} ${Math.round(y2)}`);
-        alvo.setAttribute("fill", "none");
-        alvo.setAttribute("stroke", "#000000");
-        alvo.setAttribute("stroke-opacity", "0");
-        alvo.setAttribute("stroke-width", "300");
-        alvo.setAttribute("pointer-events", "stroke");
-        grupo.appendChild(alvo);
-        const linha = doc.createElementNS(NS_SVG, "path");
-        linha.setAttribute("d", `M${Math.round(x1)} ${Math.round(y1)} L${Math.round(x2)} ${Math.round(y2)}`);
-        linha.setAttribute("fill", "none");
-        linha.setAttribute("stroke", "#111111");
-        linha.setAttribute("stroke-width", "18");
-        linha.setAttribute("stroke-linecap", "square");
-        grupo.appendChild(linha);
+      for (const [a, b] of intervalos) {
+        const linhas: [number, number, number, number][] = [
+          [a, centroY - aberturaEm(a), b, centroY - aberturaEm(b)],
+          [a, centroY + aberturaEm(a), b, centroY + aberturaEm(b)],
+        ];
+        for (const [x1, y1, x2, y2] of linhas) {
+          const alvo = doc.createElementNS(NS_SVG, "path");
+          alvo.setAttribute("class", "sinal-alvo");
+          alvo.setAttribute("d", `M${Math.round(x1)} ${Math.round(y1)} L${Math.round(x2)} ${Math.round(y2)}`);
+          alvo.setAttribute("fill", "none");
+          alvo.setAttribute("stroke", "#000000");
+          alvo.setAttribute("stroke-opacity", "0");
+          alvo.setAttribute("stroke-width", "300");
+          alvo.setAttribute("pointer-events", "stroke");
+          grupo.appendChild(alvo);
+          const linha = doc.createElementNS(NS_SVG, "path");
+          linha.setAttribute("d", `M${Math.round(x1)} ${Math.round(y1)} L${Math.round(x2)} ${Math.round(y2)}`);
+          linha.setAttribute("fill", "none");
+          linha.setAttribute("stroke", "#111111");
+          linha.setAttribute("stroke-width", "18");
+          linha.setAttribute("stroke-linecap", "square");
+          grupo.appendChild(linha);
+        }
       }
       anotarSinal(
         grupo,
@@ -651,11 +1105,12 @@ function desenharReguladores(
           regulador: chaveRegulador(reg),
         },
       );
-      sistema.appendChild(grupo);
+      sistema.el.appendChild(grupo);
       segmentos++;
     }
     if (segmentos > 0) desenhados.add(chaveRegulador(reg));
   }
+  ajustarEspacoAbaixo(doc, sistemas);
   return desenhados;
 }
 
@@ -708,7 +1163,13 @@ function processarPagina(
       uso.getAttribute("xlink:href") ?? uso.getAttribute("href") ?? "";
     const glifo = /#([A-Z0-9]+)-/.exec(href)?.[1] ?? "";
     const tipo = SINAL_POR_GLIFO[glifo] ?? "articulacao";
-    anotarSinal(artic, tipo, notaId);
+    // glifos SMuFL de articulação vêm em pares acima/abaixo
+    // (E4A0 acento em cima, E4A1 acento embaixo…): o lado desenhado
+    // viaja no clique para o painel poder virar o sinal de lado
+    const lado = ["E4A1", "E4A3", "E4A5", "E4A7", "E4AD"].includes(glifo)
+      ? ("below" as const)
+      : ("above" as const);
+    anotarSinal(artic, tipo, notaId, { lado });
     const pos = translateDe(uso);
     if (pos) artic.insertBefore(alvoCircular(doc, pos[0] + 90, pos[1] - 80, 380), artic.firstChild);
   }
@@ -763,6 +1224,57 @@ function processarPagina(
     if (pos) grupo.insertBefore(alvoCircular(doc, pos[0] + 110, pos[1] - 70, 380), grupo.firstChild);
   }
 
+  // sinais de salto desenhados como direção (segno 𝄋, coda 𝄌,
+  // "To Coda", "D.S. al Coda", "Fine"…): clicáveis como qualquer
+  // sinal, para selecionar/apagar sem caçar o botão na toolbox.
+  // O compasso vem da primeira nota do compasso desenhado.
+  const SALTO_POR_TEXTO: Record<string, string> = {
+    segno: "segno",
+    coda: "coda",
+    tocoda: "to-coda",
+    fine: "fine",
+    dc: "dc",
+    dcalfine: "dc-fine",
+    dcalcoda: "dc-coda",
+    dcalsegnoepoilacoda: "dc-segno-coda",
+    ds: "ds",
+    dsalfine: "ds-fine",
+    dsalcoda: "ds-coda",
+  };
+  // segno/coda o Verovio desenha como g.repeatMark, texto como g.dir
+  for (const grupo of Array.from(
+    doc.querySelectorAll("g.dir, g.repeatMark"),
+  )) {
+    if (grupo.classList.contains("sinal-clicavel")) continue;
+    const palavras = (grupo.textContent ?? "")
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z]/g, "");
+    let salto = SALTO_POR_TEXTO[palavras];
+    if (!salto) {
+      const href =
+        grupo.querySelector("use")?.getAttribute("xlink:href") ??
+        grupo.querySelector("use")?.getAttribute("href") ??
+        "";
+      if (href.includes("#E047")) salto = "segno";
+      else if (href.includes("#E048")) salto = "coda";
+    }
+    if (!salto) continue;
+    const compassoEl = grupo.closest("g.measure");
+    const primeiraNota = compassoEl?.querySelector("g.note, g.rest");
+    const notaId = primeiraNota?.getAttribute("id") ?? "";
+    if (!PADRAO_ID_NOTA.test(notaId)) continue;
+    anotarSinal(grupo, "salto", notaId, { salto });
+    const pos = translateDe(grupo.querySelector("use"));
+    const textoEl = grupo.querySelector("text");
+    const cx = pos ? pos[0] + 90 : Number(textoEl?.getAttribute("x"));
+    const cy = pos ? pos[1] - 80 : Number(textoEl?.getAttribute("y"));
+    if (Number.isFinite(cx) && Number.isFinite(cy)) {
+      grupo.insertBefore(alvoCircular(doc, cx, cy, 380), grupo.firstChild);
+    }
+  }
+
   // ligadura e arco: o alvo é o próprio traço, engrossado invisível
   const anotarTraco = (seletor: string, tipo: TipoSinalDesenho) => {
     for (const grupo of Array.from(doc.querySelectorAll(seletor))) {
@@ -784,6 +1296,23 @@ function processarPagina(
   };
   anotarTraco("g.tie", "ligadura");
   anotarTraco("g.slur", "arco");
+  anotarTraco("g.gliss", "glissando");
+
+  // ornamentos e arpejo moram dentro do grupo da nota (ou do acorde)
+  for (const grupo of Array.from(
+    doc.querySelectorAll("g.ornam, g.arpeg, g.tremolo"),
+  )) {
+    const notaId = donaDoSinal(grupo);
+    if (!notaId) continue;
+    anotarSinal(grupo, "ornamento", notaId);
+    const pos = translateDe(grupo.querySelector("use"));
+    if (pos) {
+      grupo.insertBefore(
+        alvoCircular(doc, pos[0] + 90, pos[1] - 80, 380),
+        grupo.firstChild,
+      );
+    }
+  }
 
   // reguladores: desenhamos os segmentos (com continuação após a
   // quebra de sistema) e tiramos o hairpin original do Verovio dos

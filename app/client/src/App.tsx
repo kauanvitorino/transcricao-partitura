@@ -5,6 +5,7 @@ useRef,
 useState,
 type ChangeEvent,
 type DragEvent,
+type ReactNode,
 } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SafeAreaTopScrim, bytesToBase64 } from "@hatch/space-sdk/client";
@@ -12,8 +13,6 @@ import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import {
 AlertTriangle,
 BookOpen,
-ArrowDown,
-ArrowUp,
 Camera,
 Check,
 ChevronLeft,
@@ -26,13 +25,9 @@ FolderOpen,
 GitBranch, ImagePlus,
 Layers,
 LibraryBig,
-Link2,
 Loader2,
 Lock,
 Menu,
-MousePointer2,
-SlidersHorizontal,
-Sparkles,
 Music2,
 Music4,
 PanelLeft,
@@ -105,10 +100,29 @@ apagarArcos,
 apagarLigaduras,
 alternarSinal,
 definirSinal,
+converterSinal,
+alternarLadoSinal,
 apagarSinal,
 moverSinal,
 definirAcidente,
 apagarAcidente,
+alternarAcidenteCortesia,
+alternarOrnamento,
+apagarOrnamentos,
+alternarGlissando,
+apagarGlissando,
+inserirApojatura,
+alternarTextoDirecao,
+alternarSalto,
+alternarLinhaOitava,
+definirClave,
+alternarDedilhado,
+alternarRepeticaoCompasso,
+definirFeixe,
+definirHaste,
+reescreverEnarmonico,
+type OrnamentoFerramenta,
+type SaltoFerramenta,
 gerarPartituraEmBranco,
 inserirNota,
 apagarElemento,
@@ -123,6 +137,7 @@ type SinalFerramenta,
 removerMarcacao,
 transpor,
 type DinamicaInfo,
+type SaltoInfo,
 type ReguladorInfo,
 type MarcacaoInfo,
 type NotaInfo,
@@ -160,6 +175,21 @@ SeloEditado,
 type Colecao,
 } from "./colecoes";
 import { EXEMPLO_MUSICXML, EXEMPLO_TITULO } from "./assets/exemplo";
+import {
+Glifo,
+GlifoAcorde,
+GlifoApojatura,
+GlifoArpejo,
+GlifoCortesia,
+GlifoDinamica,
+GlifoFeixe,
+GlifoFigura,
+GlifoGlissando,
+GlifoHaste,
+GlifoLigadura,
+GlifoPausa,
+GlifoRegulador,
+} from "./glifos";
 import exemploPng from "./assets/hino-1-exemplo.png";
 
 const FIELDS = actionFields<typeof Actions>();
@@ -190,13 +220,31 @@ type ModoPartitura = "tocar" | "editar";
 /** Sinal desenhado selecionado pelo clique direto na folha. */
 interface SinalSelecionado {
   tipo: TipoSinalDesenho;
-  /** nota dona do sinal (na dinâmica, a primeira nota do compasso) */
+  /** nota dona do sinal (na dinâmica/salto, a primeira do compasso) */
   ref: NotaRef;
   /** outra ponta, em ligadura/arco */
   refFim: NotaRef | null;
   dinamica: DinamicaInfo | null;
   regulador: ReguladorInfo | null;
+  /** qual salto é (segno, coda, D.S. al Coda…), quando tipo=salto */
+  salto: SaltoFerramenta | null;
+  /** lado desenhado da articulação (acento em cima/embaixo) */
+  lado: "above" | "below" | null;
 }
+
+const ROTULO_SALTO: Record<SaltoFerramenta, string> = {
+  segno: "Sinal 𝄋 (segno)",
+  coda: "Coda 𝄌",
+  dc: "D.C.",
+  "dc-fine": "D.C. al Fine",
+  "dc-coda": "D.C. al Coda",
+  "dc-segno-coda": "D.C. al Segno e poi la Coda",
+  ds: "D.S.",
+  "ds-fine": "D.S. al Fine",
+  "ds-coda": "D.S. al Coda",
+  fine: "Fine",
+  "to-coda": "To Coda",
+};
 
 const ROTULO_SINAL: Record<TipoSinalDesenho, string> = {
   "arcada-baixo": "Arcada para baixo ⊓",
@@ -204,6 +252,8 @@ const ROTULO_SINAL: Record<TipoSinalDesenho, string> = {
   fermata: "Fermata 𝄐",
   respiracao: "Vírgula de respiração ʼ",
   staccato: "Staccato ·",
+  staccatissimo: "Staccatissimo",
+  caesura: "Cesura //",
   acento: "Acento >",
   tenuto: "Tenuto —",
   marcato: "Marcato ∧",
@@ -212,7 +262,10 @@ const ROTULO_SINAL: Record<TipoSinalDesenho, string> = {
   ponto: "Ponto de aumento .",
   ligadura: "Ligadura de prolongação ‿",
   arco: "Arco de frase ⌒",
+  ornamento: "Ornamento",
+  glissando: "Glissando",
   dinamica: "Dinâmica",
+  salto: "Salto",
   "regulador-crescendo": "Regulador < crescendo",
   "regulador-diminuendo": "Regulador > diminuendo",
 };
@@ -224,10 +277,156 @@ const SINAL_FERRAMENTA: Partial<Record<TipoSinalDesenho, SinalFerramenta>> = {
   fermata: "fermata",
   respiracao: "respiracao",
   staccato: "staccato",
+  staccatissimo: "staccatissimo",
+  caesura: "caesura",
   acento: "acento",
   tenuto: "tenuto",
   marcato: "marcato",
 };
+
+/**
+ * Botão só com o símbolo (arcada, acidente, ligadura, barra…), sem
+ * texto: o nome da ferramenta aparece como dica ao passar o mouse,
+ * ao focar/selecionar e ao tocar e segurar (segurar só mostra a
+ * dica, não aplica). A dica mora numa linha fixa do painel
+ * (`onDica`), além do title nativo.
+ */
+function BotaoSimbolo({
+  simbolo,
+  nome,
+  ativo,
+  disabled,
+  onClick,
+  onDica,
+  className = "",
+}: {
+  simbolo: ReactNode;
+  nome: string;
+  ativo?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+  onDica: (dica: string | null) => void;
+  className?: string;
+}) {
+  const temporizador = useRef<number | null>(null);
+  const segurouRef = useRef(false);
+  function cancelarTemporizador() {
+    if (temporizador.current !== null) {
+      window.clearTimeout(temporizador.current);
+      temporizador.current = null;
+    }
+  }
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      aria-pressed={ativo === undefined ? undefined : Boolean(ativo)}
+      aria-label={nome}
+      title={nome}
+      onMouseEnter={() => onDica(nome)}
+      onMouseLeave={() => onDica(null)}
+      onFocus={() => onDica(nome)}
+      onBlur={() => onDica(null)}
+      onPointerDown={(e) => {
+        if (e.pointerType === "mouse") return;
+        segurouRef.current = false;
+        cancelarTemporizador();
+        temporizador.current = window.setTimeout(() => {
+          segurouRef.current = true;
+          onDica(nome);
+        }, 450);
+      }}
+      onPointerUp={cancelarTemporizador}
+      onPointerCancel={cancelarTemporizador}
+      onPointerLeave={cancelarTemporizador}
+      onContextMenu={(e) => {
+        if (segurouRef.current) e.preventDefault();
+      }}
+      onClick={() => {
+        if (segurouRef.current) {
+          // foi toque-e-segurar para ver a dica: não aplica
+          segurouRef.current = false;
+          return;
+        }
+        onDica(nome);
+        onClick();
+      }}
+      className={`flex min-h-11 items-center justify-center rounded-lg px-2 py-2 text-xl leading-none disabled:opacity-40 ${
+        ativo
+          ? "bg-[var(--accent)] font-medium text-[var(--on-accent)]"
+          : "border border-[var(--border)]"
+      } ${className}`}
+    >
+      <span aria-hidden>{simbolo}</span>
+    </button>
+  );
+}
+
+/** Linha fixa da dica do botão de símbolo (altura estável). */
+function LinhaDica({ dica }: { dica: string | null }) {
+  return (
+    <p
+      role="status"
+      aria-live="polite"
+      className="mt-2 flex h-12 items-center overflow-hidden rounded-lg bg-[var(--surface-2)] px-2.5 py-1 text-sm font-medium leading-tight"
+    >
+      {dica ?? ""}
+    </p>
+  );
+}
+
+/** Glifo de barra de compasso desenhado com tracinhos verticais. */
+function GlifoBarra({ tipo }: { tipo: TipoBarra }) {
+  const fina = "h-6 w-[2px] bg-current";
+  const grossa = "h-6 w-[5px] bg-current";
+  const pontos = (
+    <span className="flex flex-col justify-center gap-1.5">
+      <span className="h-1 w-1 rounded-full bg-current" />
+      <span className="h-1 w-1 rounded-full bg-current" />
+    </span>
+  );
+  return (
+    <span className="flex items-center gap-[3px]" aria-hidden>
+      {tipo === "simples" && <span className={fina} />}
+      {tipo === "dupla" && (
+        <>
+          <span className={fina} />
+          <span className={fina} />
+        </>
+      )}
+      {tipo === "final" && (
+        <>
+          <span className={fina} />
+          <span className={grossa} />
+        </>
+      )}
+      {tipo === "ritornelo-inicial" && (
+        <>
+          <span className={grossa} />
+          <span className={fina} />
+          {pontos}
+        </>
+      )}
+      {tipo === "ritornelo-final" && (
+        <>
+          {pontos}
+          <span className={fina} />
+          <span className={grossa} />
+        </>
+      )}
+      {tipo === "inicial-e-final" && (
+        <>
+          {pontos}
+          <span className={fina} />
+          <span className={grossa} />
+          <span className={fina} />
+          {pontos}
+        </>
+      )}
+      {tipo === "remover" && <X size={18} aria-hidden />}
+    </span>
+  );
+}
 
 /** Metadados persistentes da cópia do Hinário 5 aberta. */
 interface MetaHinario {
@@ -421,7 +620,7 @@ export function App() {
   const [partituraId, setPartituraId] = useState<number | null>(null);
   const [titulo, setTitulo] = useState("");
   const [xml, setXml] = useState<string | null>(null);
-  const [origem, setOrigem] = useState<"foto" | "exemplo" | "pdf" | "hinario" | "importado" | "criada" | null>(null);
+  const [, setOrigem] = useState<"foto" | "exemplo" | "pdf" | "hinario" | "importado" | "criada" | null>(null);
   const [selecao, setSelecao] = useState<NotaRef | null>(null);
   // modo Tocar × Editar da tela da partitura (lembra o último)
   const [modoPartitura, setModoPartitura] = useState<ModoPartitura>(() =>
@@ -449,13 +648,34 @@ export function App() {
   const [modoInserir, setModoInserir] = useState(false);
   // toolbox lateral (estilo CorelDRAW): qual painel está aberto ao
   // lado da folha; null = nenhum, folha ocupando tudo
+  // toolbox separada por blocos, cada um com atalho próprio no menu
+  // lateral: Notas, Acidentes, Arcadas, Ligaduras, Articulações e
+  // ornamentos, Dinâmicas, Barras
   const [ferramentaAtiva, setFerramentaAtiva] = useState<
-    "nota" | "sinais" | "juntar" | "barras" | "tonalidade" | null
+    | "notas"
+    | "acidentes"
+    | "arcadas"
+    | "ligaduras"
+    | "articulacoes"
+    | "dinamicas"
+    | "barras"
+    | null
   >(null);
+  // dica (nome) do botão só-símbolo sob o mouse/foco/toque-e-segurar
+  const [dicaSimbolo, setDicaSimbolo] = useState<string | null>(null);
+  // prévia do arrasto vertical da nota selecionada (chip com a altura)
+  const [previaArrasto, setPreviaArrasto] = useState<{
+    texto: string;
+    x: number;
+    y: number;
+  } | null>(null);
   const [inserirPasso, setInserirPasso] = useState("C");
   const [inserirOitava, setInserirOitava] = useState(4);
   const [inserirFigura, setInserirFigura] = useState("quarter");
   const [inserirPontos, setInserirPontos] = useState(0);
+  // opção Pausa no bloco Nota/Oitava/Figura: + insere pausa em vez
+  // de nota (a figura e o ponto valem para os dois)
+  const [inserirPausa, setInserirPausa] = useState(false);
   const [andamentoNovo, setAndamentoNovo] = useState(84);
   const [formulaNova, setFormulaNova] = useState("4/4");
   const [normaisEscolhidos, setNormaisEscolhidos] = useState<{
@@ -553,6 +773,15 @@ export function App() {
     moveu: boolean;
   } | null>(null);
   const suprimirCliqueAteRef = useRef(0);
+  // arrasto vertical da nota selecionada (prévia + salva ao soltar)
+  const arrastoNotaRef = useRef<{
+    pointerId: number;
+    yInicial: number;
+    graus: number;
+    moveu: boolean;
+    geometria: NonNullable<ReturnType<typeof geometriaDaSelecao>>;
+    elementos: { el: Element; transformOriginal: string | null }[];
+  } | null>(null);
   const ultimoSinalRoladoRef = useRef<string | null>(null);
   const rolarParaSelecaoRef = useRef(false);
   const xmlRef = useRef<string | null>(null);
@@ -1137,6 +1366,9 @@ export function App() {
       .querySelectorAll("g.nota-multiselecionada")
       .forEach((g) => g.classList.remove("nota-multiselecionada"));
     folha
+      .querySelectorAll("g.nota-arrastavel")
+      .forEach((g) => g.classList.remove("nota-arrastavel"));
+    folha
       .querySelectorAll("g.sinal-selecionado")
       .forEach((g) => g.classList.remove("sinal-selecionado"));
     if (sinalSelecionado) {
@@ -1144,7 +1376,9 @@ export function App() {
         ? `g.sinal-clicavel[data-regulador="${chaveRegulador(sinalSelecionado.regulador)}"]`
         : sinalSelecionado.dinamica
           ? `g.sinal-clicavel[data-sinal="dinamica"][data-dinamica="${sinalSelecionado.dinamica.parte}:${sinalSelecionado.dinamica.compasso}:${sinalSelecionado.dinamica.direcao}"]`
-          : `g.sinal-clicavel[data-sinal="${sinalSelecionado.tipo}"][data-nota="n-${sinalSelecionado.ref.parte}-${sinalSelecionado.ref.compasso}-${sinalSelecionado.ref.indice}"]`;
+          : sinalSelecionado.tipo === "salto" && sinalSelecionado.salto
+            ? `g.sinal-clicavel[data-sinal="salto"][data-salto="${sinalSelecionado.salto}"][data-nota="n-${sinalSelecionado.ref.parte}-${sinalSelecionado.ref.compasso}-${sinalSelecionado.ref.indice}"]`
+            : `g.sinal-clicavel[data-sinal="${sinalSelecionado.tipo}"][data-nota="n-${sinalSelecionado.ref.parte}-${sinalSelecionado.ref.compasso}-${sinalSelecionado.ref.indice}"]`;
       // regulador longo tem um segmento por sistema: todos acendem
       folha
         .querySelectorAll(seletor)
@@ -1154,9 +1388,13 @@ export function App() {
       for (const ref of selecoes) {
         const idMulti = desenho.mapaDestaque.get(chaveRef(ref));
         if (idMulti) {
-          folha
-            .querySelector(`g[id="${CSS.escape(idMulti)}"]`)
-            ?.classList.add("nota-multiselecionada");
+          const elementoMulti = folha.querySelector(
+            `g[id="${CSS.escape(idMulti)}"]`,
+          );
+          elementoMulti?.classList.add("nota-multiselecionada");
+          if (modoPartitura === "editar") {
+            elementoMulti?.classList.add("nota-arrastavel");
+          }
         }
       }
     }
@@ -1483,10 +1721,169 @@ export function App() {
     );
   }
 
+  /**
+   * Arrasto vertical da nota: começa só na cabeça de uma nota já
+   * selecionada (modo Editar), mostra a prévia encaixada em
+   * linha/espaço com o nome da altura e salva ao soltar — a
+   * multisseleção vai junto, mantendo os intervalos. Não briga com
+   * clique de seleção (limiar de movimento), pinça (segundo dedo
+   * cancela) nem rolagem (começando fora da nota, tudo como antes).
+   */
+  function tentarIniciarArrastoNota(
+    evento: React.PointerEvent<HTMLDivElement>,
+  ): boolean {
+    if (
+      pagina !== "editar" ||
+      modoPartitura !== "editar" ||
+      modoInserir ||
+      evento.shiftKey ||
+      (evento.pointerType === "mouse" && evento.button !== 0) ||
+      !selecao ||
+      !notaSelecionada ||
+      notaSelecionada.pausa ||
+      !desenho
+    ) {
+      return false;
+    }
+    // clique em sinal (arcada, acento, salto…) nunca vira arrasto
+    // da nota, mesmo com a nota já selecionada e o sinal encostado
+    // na cabeça — era o acento embaixo "não selecionável"
+    if ((evento.target as Element).closest("g.sinal-clicavel")) {
+      return false;
+    }
+    const alvo = (evento.target as Element).closest("g.note");
+    const idAlvo = alvo?.getAttribute("id");
+    const refAlvo = idAlvo ? desenho.mapaClique.get(idAlvo) : null;
+    if (!refAlvo) return false;
+    const refs = selecoes.length > 0 ? selecoes : [selecao];
+    const ehSelecionada = refs.some(
+      (r) =>
+        r.parte === refAlvo.parte &&
+        r.compasso === refAlvo.compasso &&
+        r.indice === refAlvo.indice,
+    );
+    if (!ehSelecionada) return false;
+    // só a cabeça da nota inicia (haste/feixe continuam clique normal)
+    const cabeca =
+      alvo?.querySelector("g.notehead") ?? alvo?.querySelector(":scope > use");
+    if (cabeca) {
+      const ret = cabeca.getBoundingClientRect();
+      const margem = 14;
+      if (
+        evento.clientX < ret.left - margem ||
+        evento.clientX > ret.right + margem ||
+        evento.clientY < ret.top - margem ||
+        evento.clientY > ret.bottom + margem
+      ) {
+        return false;
+      }
+    }
+    const geometria = geometriaDaSelecao();
+    const folha = folhaRef.current;
+    if (!geometria || !folha) return false;
+    const elementos: { el: Element; transformOriginal: string | null }[] = [];
+    for (const nota of notasParaAltura()) {
+      const id = desenho.mapaDestaque.get(chaveRef(nota.ref));
+      const el = id ? folha.querySelector(`g[id="${CSS.escape(id)}"]`) : null;
+      if (el) {
+        elementos.push({ el, transformOriginal: el.getAttribute("transform") });
+      }
+    }
+    if (elementos.length === 0) return false;
+    arrastoNotaRef.current = {
+      pointerId: evento.pointerId,
+      yInicial: evento.clientY,
+      graus: 0,
+      moveu: false,
+      geometria,
+      elementos,
+    };
+    // durante o arrasto a caixa não rola a página nem a folha
+    if (caixaFolhaRef.current) {
+      caixaFolhaRef.current.style.touchAction = "none";
+    }
+    try {
+      evento.currentTarget.setPointerCapture(evento.pointerId);
+    } catch {
+      // sem captura, o arrasto segue pelos eventos da caixa
+    }
+    return true;
+  }
+
+  function limparPreviaArrasto() {
+    const arrasto = arrastoNotaRef.current;
+    if (arrasto) {
+      for (const { el, transformOriginal } of arrasto.elementos) {
+        if (transformOriginal) el.setAttribute("transform", transformOriginal);
+        else el.removeAttribute("transform");
+      }
+    }
+    arrastoNotaRef.current = null;
+    setPreviaArrasto(null);
+    if (caixaFolhaRef.current) {
+      caixaFolhaRef.current.style.touchAction = "pan-y";
+    }
+  }
+
+  function moverArrastoNota(evento: React.PointerEvent<HTMLDivElement>) {
+    const arrasto = arrastoNotaRef.current;
+    if (!arrasto || arrasto.pointerId !== evento.pointerId) return false;
+    const dy = evento.clientY - arrasto.yInicial;
+    if (!arrasto.moveu && Math.abs(dy) < 5) return true;
+    arrasto.moveu = true;
+    evento.preventDefault();
+    const graus = Math.max(
+      -21,
+      Math.min(
+        21,
+        Math.round(-dy / arrasto.geometria.meioEspacoPx),
+      ),
+    );
+    arrasto.graus = graus;
+    const dySvg =
+      (-graus * arrasto.geometria.meioEspacoPx) / arrasto.geometria.escalaSvg;
+    for (const { el, transformOriginal } of arrasto.elementos) {
+      const base = transformOriginal ? `${transformOriginal} ` : "";
+      el.setAttribute("transform", `${base}translate(0 ${dySvg})`);
+    }
+    const referencia = referenciaAltura(notasParaAltura());
+    const alvo = referencia ? alturaAposGrau(graus, referencia) : null;
+    setPreviaArrasto({
+      texto: alvo
+        ? nomeNota(alvo.passo, alvo.alteracao, alvo.oitava)
+        : "",
+      x: evento.clientX,
+      y: evento.clientY,
+    });
+    suprimirCliqueAteRef.current = Date.now() + 400;
+    return true;
+  }
+
+  function soltarArrastoNota(evento: React.PointerEvent<HTMLDivElement>) {
+    const arrasto = arrastoNotaRef.current;
+    if (!arrasto || arrasto.pointerId !== evento.pointerId) return false;
+    const { graus, moveu } = arrasto;
+    limparPreviaArrasto();
+    if (moveu) {
+      suprimirCliqueAteRef.current = Date.now() + 400;
+      if (graus !== 0) moverGrau(graus, "Altura");
+    }
+    return true;
+  }
+
   // pinça com dois dedos amplia; um dedo na horizontal arrasta a
   // folha ampliada (na vertical, a rolagem da página continua nativa
   // pelo touch-action: pan-y da caixa)
   function ponteiroNaFolha(evento: React.PointerEvent<HTMLDivElement>) {
+    if (tentarIniciarArrastoNota(evento)) {
+      if (evento.pointerType !== "mouse") {
+        ponteirosRef.current.set(evento.pointerId, {
+          x: evento.clientX,
+          y: evento.clientY,
+        });
+      }
+      return;
+    }
     if (evento.pointerType === "mouse") return;
     ponteirosRef.current.set(evento.pointerId, {
       x: evento.clientX,
@@ -1501,6 +1898,8 @@ export function App() {
         };
       }
       arrastoRef.current = null;
+      // segundo dedo = pinça: cancela o arrasto da nota sem salvar
+      limparPreviaArrasto();
       suprimirCliqueAteRef.current = Date.now() + 400;
     } else if (ponteirosRef.current.size === 1) {
       arrastoRef.current = {
@@ -1512,6 +1911,15 @@ export function App() {
   }
 
   function moverPonteiroNaFolha(evento: React.PointerEvent<HTMLDivElement>) {
+    if (moverArrastoNota(evento)) {
+      if (evento.pointerType !== "mouse") {
+        ponteirosRef.current.set(evento.pointerId, {
+          x: evento.clientX,
+          y: evento.clientY,
+        });
+      }
+      return;
+    }
     if (evento.pointerType === "mouse") return;
     if (!ponteirosRef.current.has(evento.pointerId)) return;
     ponteirosRef.current.set(evento.pointerId, {
@@ -1546,6 +1954,18 @@ export function App() {
   }
 
   function soltarPonteiroNaFolha(evento: React.PointerEvent<HTMLDivElement>) {
+    soltarArrastoNota(evento);
+    ponteirosRef.current.delete(evento.pointerId);
+    if (ponteirosRef.current.size < 2) pincaRef.current = null;
+    if (ponteirosRef.current.size === 0) arrastoRef.current = null;
+  }
+
+  function cancelarPonteiroNaFolha(evento: React.PointerEvent<HTMLDivElement>) {
+    // cancelamento (rolagem assumiu, gesto interrompido): prévia fora,
+    // nada salvo
+    if (arrastoNotaRef.current?.pointerId === evento.pointerId) {
+      limparPreviaArrasto();
+    }
     ponteirosRef.current.delete(evento.pointerId);
     if (ponteirosRef.current.size < 2) pincaRef.current = null;
     if (ponteirosRef.current.size === 0) arrastoRef.current = null;
@@ -1559,6 +1979,85 @@ export function App() {
       compasso: Number(m[2]),
       indice: Number(m[3]),
     };
+  }
+
+  /**
+   * Geometria da nota selecionada na folha desenhada: centro da
+   * cabeça, espaçamento entre linhas da pauta dela e caixa do
+   * compasso. É a régua do clique-para-mover e do arrasto: cada
+   * meio espaço (linha→espaço) é um grau da escala, então a altura
+   * nova respeita clave, pauta/voz e armadura como o botão de grau.
+   */
+  function geometriaDaSelecao(): {
+    cabecaY: number;
+    cabecaX: number;
+    meioEspacoPx: number;
+    pautaTopo: number;
+    pautaBase: number;
+    compassoEsquerda: number;
+    compassoDireita: number;
+    escalaSvg: number;
+  } | null {
+    const folha = folhaRef.current;
+    const d = desenhoRef.current;
+    if (!folha || !d || !selecao) return null;
+    const id = d.mapaDestaque.get(chaveRef(selecao));
+    if (!id) return null;
+    const elemento = folha.querySelector(`g[id="${CSS.escape(id)}"]`);
+    if (!elemento) return null;
+    const cabeca =
+      elemento.querySelector("g.notehead") ??
+      elemento.querySelector(":scope > use") ??
+      elemento;
+    const retCabeca = cabeca.getBoundingClientRect();
+    if (retCabeca.height === 0) return null;
+    const pauta = elemento.closest("g.staff");
+    const linhas = pauta
+      ? Array.from(pauta.querySelectorAll(":scope > path")).filter((p) =>
+          /^M[\d.]+ [\d.]+ L[\d.]+ [\d.]+/.test(p.getAttribute("d") ?? ""),
+        )
+      : [];
+    if (linhas.length < 2) return null;
+    const ys = linhas
+      .map((p) => {
+        const r = p.getBoundingClientRect();
+        return r.top + r.height / 2;
+      })
+      .sort((a, b) => a - b);
+    const topo = ys[0] ?? 0;
+    const base = ys[ys.length - 1] ?? 0;
+    const espacoPx = (base - topo) / (ys.length - 1);
+    if (!(espacoPx > 2)) return null;
+    // escala px da tela -> unidades do SVG (para a prévia do arrasto)
+    const ysSvg = linhas
+      .map((p) => Number(/^M[\d.]+ ([\d.]+)/.exec(p.getAttribute("d") ?? "")?.[1]))
+      .filter((v) => Number.isFinite(v))
+      .sort((a, b) => a - b);
+    const espacoSvg =
+      ysSvg.length > 1
+        ? ((ysSvg[ysSvg.length - 1] ?? 0) - (ysSvg[0] ?? 0)) / (ysSvg.length - 1)
+        : 0;
+    const compasso = elemento.closest("g.measure");
+    const retCompasso = compasso?.getBoundingClientRect();
+    return {
+      cabecaY: retCabeca.top + retCabeca.height / 2,
+      cabecaX: retCabeca.left + retCabeca.width / 2,
+      meioEspacoPx: espacoPx / 2,
+      pautaTopo: topo,
+      pautaBase: base,
+      compassoEsquerda: retCompasso?.left ?? Number.NEGATIVE_INFINITY,
+      compassoDireita: retCompasso?.right ?? Number.POSITIVE_INFINITY,
+      escalaSvg: espacoSvg > 0 ? espacoPx / espacoSvg : 1,
+    };
+  }
+
+  /** Graus de deslocamento para um Y da tela, a partir da cabeça. */
+  function grausParaY(
+    geometria: NonNullable<ReturnType<typeof geometriaDaSelecao>>,
+    y: number,
+  ): number {
+    const graus = Math.round((geometria.cabecaY - y) / geometria.meioEspacoPx);
+    return Math.max(-21, Math.min(21, graus));
   }
 
   /**
@@ -1583,7 +2082,8 @@ export function App() {
       const glifo =
         grupo.querySelector("use") ??
         grupo.querySelector("path:not(.sinal-alvo)") ??
-        grupo.querySelector("ellipse");
+        grupo.querySelector("ellipse") ??
+        grupo.querySelector("text");
       if (!glifo) continue;
       const ret = glifo.getBoundingClientRect();
       if (ret.width === 0 && ret.height === 0) continue;
@@ -1619,7 +2119,15 @@ export function App() {
         info?.notas.find(
           (n) => n.ref.parte === parte && n.ref.compasso === compasso,
         )?.ref ?? { parte: parte ?? 0, compasso: compasso ?? 0, indice: 0 };
-      return { tipo, ref: primeira, refFim: null, dinamica, regulador: null };
+      return {
+        tipo,
+        ref: primeira,
+        refFim: null,
+        dinamica,
+        regulador: null,
+        salto: null,
+        lado: null,
+      };
     }
     if (tipo === "regulador-crescendo" || tipo === "regulador-diminuendo") {
       const chave = grupo.getAttribute("data-regulador") ?? "";
@@ -1636,16 +2144,25 @@ export function App() {
         refFim: regulador.refFim,
         dinamica: null,
         regulador,
+        salto: null,
+        lado: null,
       };
     }
     const ref = refDeIdNota(grupo.getAttribute("data-nota"));
     if (!ref) return null;
+    const lado = grupo.getAttribute("data-lado");
     return {
       tipo,
       ref,
       refFim: refDeIdNota(grupo.getAttribute("data-nota-fim")),
       dinamica: null,
       regulador: null,
+      salto:
+        tipo === "salto"
+          ? ((grupo.getAttribute("data-salto") as SaltoFerramenta | null) ??
+            null)
+          : null,
+      lado: lado === "above" || lado === "below" ? lado : null,
     };
   }
 
@@ -1699,6 +2216,32 @@ export function App() {
     }
 
     if (!ref) {
+      // com nota selecionada, clicar noutra linha/espaço dentro do
+      // compasso dela move a nota (e a multisseleção junto, mantendo
+      // os intervalos) para aquela altura — edição rápida sem painel
+      if (
+        pagina === "editar" &&
+        modoPartitura === "editar" &&
+        !evento.shiftKey &&
+        !modoInserir &&
+        selecao &&
+        notaSelecionada &&
+        !notaSelecionada.pausa
+      ) {
+        const geometria = geometriaDaSelecao();
+        if (
+          geometria &&
+          evento.clientX >= geometria.compassoEsquerda &&
+          evento.clientX <= geometria.compassoDireita &&
+          evento.clientY >= geometria.pautaTopo - geometria.meioEspacoPx * 6 &&
+          evento.clientY <= geometria.pautaBase + geometria.meioEspacoPx * 6
+        ) {
+          const graus = grausParaY(geometria, evento.clientY);
+          if (graus !== 0) moverGrau(graus, "Altura");
+          evento.currentTarget.focus({ preventScroll: true });
+          return;
+        }
+      }
       // clique fora das notas e dos sinais (no branco da folha):
       // é um dos dois jeitos de deselecionar — o outro é o Esc.
       // Clicar nas ferramentas e nos painéis nunca deseleciona.
@@ -1741,7 +2284,14 @@ export function App() {
         setUltimoAtalho(
           ehArcada
             ? `${ROTULO_SINAL[sinal.tipo]} selecionada — clique nela de novo para virar, Delete apaga só o sinal.`
-            : `${ROTULO_SINAL[sinal.tipo]} selecionado — Delete apaga só o sinal, sem apagar a nota.`,
+            : sinal.tipo === "salto" && sinal.salto
+              ? `${ROTULO_SALTO[sinal.salto]} selecionado no compasso ${sinal.ref.compasso + 1} — Delete apaga só o salto; para mover, ponha o mesmo salto em outro compasso no bloco Barras.`
+              : sinal.tipo === "acento" ||
+                  sinal.tipo === "marcato" ||
+                  sinal.tipo === "staccatissimo" ||
+                  sinal.tipo === "ornamento"
+                ? `${ROTULO_SINAL[sinal.tipo]} selecionado — se era arcada lida de ponta-cabeça, troque para ⊓/∨ no painel (Shift+clique em várias notas troca todas); Delete apaga só o sinal.`
+                : `${ROTULO_SINAL[sinal.tipo]} selecionado — Delete apaga só o sinal, sem apagar a nota.`,
         );
       }
       evento.currentTarget.focus({ preventScroll: true });
@@ -1754,7 +2304,7 @@ export function App() {
       setSinalSelecionado(null);
       setSelecao(ref);
       setSelecoes([ref]);
-      inserirNaSelecao("depois", false, inserirPasso, inserirOitava, ref);
+      inserirNaSelecao("depois", inserirPausa, inserirPasso, inserirOitava, ref);
       evento.currentTarget.focus({ preventScroll: true });
       return;
     }
@@ -2319,6 +2869,92 @@ export function App() {
   function sinalSelecionadas(sinal: SinalFerramenta) {
     aplicarFerramenta((doc) => alternarSinal(doc, refsFerramenta, sinal));
   }
+  function ornamentoSelecionadas(ornamento: OrnamentoFerramenta) {
+    aplicarFerramenta((doc) =>
+      alternarOrnamento(doc, refsFerramenta, ornamento),
+    );
+  }
+  function glissandoSelecionadas() {
+    aplicarFerramenta((doc) => alternarGlissando(doc, refsFerramenta));
+  }
+  function linhaOitavaSelecionadas(tipo: "8va" | "8vb") {
+    aplicarFerramenta((doc) => alternarLinhaOitava(doc, refsFerramenta, tipo));
+  }
+  function apojaturaSelecionada(curta = true) {
+    if (!selecao || !notaSelecionada || !info) return;
+    let novaRef: NotaRef | null = null;
+    const ok = aplicarFerramenta((doc) => {
+      const resultado = inserirApojatura(
+        doc,
+        selecao,
+        notaSelecionada,
+        info.fifths,
+        curta,
+      );
+      novaRef = resultado.ref;
+      return resultado.mensagem;
+    });
+    if (ok && novaRef) {
+      setSelecao(novaRef);
+      setSelecoes([novaRef]);
+      rolarParaSelecaoRef.current = true;
+    }
+  }
+  function textoNaSelecao(
+    textoDirecao: string,
+    placement: "above" | "below" = "above",
+  ) {
+    if (!selecao) {
+      setMensagemFerramenta({
+        tipo: "erro",
+        texto: "Selecione uma nota na folha para pôr o texto.",
+      });
+      return;
+    }
+    aplicarFerramenta((doc) =>
+      alternarTextoDirecao(doc, selecao, textoDirecao, placement),
+    );
+  }
+  function saltoNaSelecao(salto: SaltoFerramenta) {
+    if (!selecao) {
+      setMensagemBarras({
+        tipo: "erro",
+        texto: "Selecione uma nota na folha para pôr o salto.",
+      });
+      return;
+    }
+    try {
+      let mensagem = "";
+      aplicarEdicao((doc) => {
+        mensagem = alternarSalto(doc, selecao, salto);
+      });
+      setMensagemBarras({ tipo: "ok", texto: mensagem });
+      setUltimoAtalho(mensagem);
+    } catch (e) {
+      setMensagemBarras({
+        tipo: "erro",
+        texto: e instanceof Error ? e.message : "Não consegui pôr o salto.",
+      });
+    }
+  }
+  function claveNaSelecao(sinal: "G" | "F" | "C", linha: number) {
+    if (!selecao) return;
+    aplicarFerramenta((doc) => definirClave(doc, selecao, sinal, linha));
+  }
+  function dedilhadoSelecionadas(dedo: string) {
+    aplicarFerramenta((doc) => alternarDedilhado(doc, refsFerramenta, dedo));
+  }
+  function enarmonicoSelecionada() {
+    if (!selecao || !notaSelecionada || !info) return;
+    aplicarFerramenta((doc) =>
+      reescreverEnarmonico(doc, selecao, notaSelecionada, info.fifths),
+    );
+  }
+  function cortesiaSelecionadas() {
+    aplicarFerramenta((doc) =>
+      alternarAcidenteCortesia(doc, refsFerramenta, notasSelecionadas),
+    );
+  }
   function acidenteSelecionada(alteracao: number) {
     if (!info) return;
     const notas = notasParaAltura();
@@ -2349,6 +2985,53 @@ export function App() {
       definirSinal(doc, sinal.ref, novoTipo),
     );
     if (ok) setSinalSelecionado({ ...sinal, tipo: novoTipo });
+  }
+
+  /**
+   * Troca o sinal selecionado por outro (acento lido de
+   * ponta-cabeça vira arcada ∨/⊓, arcada vira acento >…), só o
+   * sinal, sem tocar na nota. Com várias notas marcadas com Shift,
+   * troca esse sinal em todas de uma vez.
+   */
+  function converterSinalSelecionado(para: SinalFerramenta) {
+    const sinal = sinalSelecionado;
+    if (!sinal) return;
+    const de: SinalFerramenta | "ornamento" | null =
+      sinal.tipo === "ornamento"
+        ? "ornamento"
+        : (SINAL_FERRAMENTA[sinal.tipo] ?? null);
+    if (!de || de === para) return;
+    const refs =
+      selecoes.length > 1 ? selecoes : [sinal.ref];
+    const ok = aplicarFerramenta((doc) =>
+      converterSinal(doc, refs, de, para),
+    );
+    if (ok) {
+      const novoTipo = (
+        Object.entries(SINAL_FERRAMENTA).find(
+          ([, ferramenta]) => ferramenta === para,
+        )?.[0] ?? sinal.tipo
+      ) as TipoSinalDesenho;
+      setSinalSelecionado({ ...sinal, tipo: novoTipo });
+    }
+  }
+
+  /** Vira o lado do acento/marcato/tenuto/staccatissimo selecionado. */
+  function alternarLadoSinalSelecionado() {
+    const sinal = sinalSelecionado;
+    if (!sinal?.lado) return;
+    const ferramenta = SINAL_FERRAMENTA[sinal.tipo];
+    if (!ferramenta) return;
+    const ladoAtual = sinal.lado;
+    const ok = aplicarFerramenta((doc) =>
+      alternarLadoSinal(doc, sinal.ref, ferramenta, ladoAtual),
+    );
+    if (ok) {
+      setSinalSelecionado({
+        ...sinal,
+        lado: ladoAtual === "above" ? "below" : "above",
+      });
+    }
   }
 
   /** Delete com um sinal selecionado apaga só o sinal, não a nota. */
@@ -2398,8 +3081,17 @@ export function App() {
     } else if (sinal.regulador) {
       const regulador = sinal.regulador;
       ok = aplicarFerramenta((doc) => excluirRegulador(doc, regulador));
+    } else if (sinal.tipo === "ornamento") {
+      ok = aplicarFerramenta((doc) => apagarOrnamentos(doc, sinal.ref));
+    } else if (sinal.tipo === "glissando") {
+      ok = aplicarFerramenta((doc) =>
+        apagarGlissando(doc, sinal.ref, sinal.refFim),
+      );
     } else if (sinal.tipo === "articulacao") {
       ok = aplicarFerramenta((doc) => apagarSinais(doc, [sinal.ref]));
+    } else if (sinal.tipo === "salto" && sinal.salto) {
+      const salto = sinal.salto;
+      ok = aplicarFerramenta((doc) => alternarSalto(doc, sinal.ref, salto));
     }
     if (ok) setSinalSelecionado(null);
   }
@@ -4173,13 +4865,43 @@ export function App() {
                       >
                         {(
                           [
-                            ["nota", "Nota", MousePointer2],
-                            ["sinais", "Sinais e inserção", Sparkles],
-                            ["juntar", "Juntar notas", Link2],
-                            ["barras", "Barras e ritornelos", Repeat],
-                            ["tonalidade", "Tonalidade e dinâmicas", SlidersHorizontal],
+                            [
+                              "notas",
+                              "Notas",
+                              <GlifoFigura key="g" figura="quarter" tamanho={24} />,
+                            ],
+                            [
+                              "acidentes",
+                              "Acidentes",
+                              <Glifo key="g" codigo="E262" tamanho={24} />,
+                            ],
+                            [
+                              "arcadas",
+                              "Arcadas",
+                              <Glifo key="g" codigo="E610" tamanho={22} />,
+                            ],
+                            [
+                              "ligaduras",
+                              "Ligaduras",
+                              <GlifoLigadura key="g" frase tamanho={22} />,
+                            ],
+                            [
+                              "articulacoes",
+                              "Articulações e ornamentos",
+                              <Glifo key="g" codigo="E566" tamanho={22} />,
+                            ],
+                            [
+                              "dinamicas",
+                              "Dinâmicas",
+                              <GlifoDinamica key="g" valor="mf" tamanho={22} />,
+                            ],
+                            [
+                              "barras",
+                              "Barras",
+                              <GlifoBarra key="g" tipo="final" />,
+                            ],
                           ] as const
-                        ).map(([ferramenta, rotulo, Icone]) => (
+                        ).map(([ferramenta, rotulo, glifo]) => (
                           <button
                             key={ferramenta}
                             type="button"
@@ -4191,13 +4913,19 @@ export function App() {
                                 atual === ferramenta ? null : ferramenta,
                               )
                             }
-                            className={`flex h-10 w-10 items-center justify-center rounded-xl transition-colors ${
+                            className={`group relative flex h-10 w-10 items-center justify-center rounded-xl transition-colors ${
                               ferramentaAtiva === ferramenta
                                 ? "bg-[var(--accent)] text-[var(--on-accent)] shadow"
                                 : "text-[var(--sidebar-text)] hover:bg-[var(--sidebar-surface)]"
                             }`}
                           >
-                            <Icone size={19} aria-hidden />
+                            {glifo}
+                            <span
+                              aria-hidden
+                              className="pointer-events-none absolute left-full top-1/2 z-50 ml-2 hidden -translate-y-1/2 whitespace-nowrap rounded-lg bg-[var(--sidebar-bg)] px-2.5 py-1.5 text-sm font-medium text-[var(--sidebar-text)] shadow-xl ring-1 ring-[var(--sidebar-border)] group-hover:block group-focus-visible:block group-active:block"
+                            >
+                              {rotulo}
+                            </span>
                           </button>
                         ))}
                         <span aria-hidden className="my-1 h-px w-7 bg-[var(--sidebar-border)]" />
@@ -4223,7 +4951,7 @@ export function App() {
                           }
                           className="flex h-10 w-10 items-center justify-center rounded-xl text-[var(--sidebar-text)] hover:bg-[var(--sidebar-surface)] disabled:opacity-40"
                         >
-                          <Trash2 size={19} aria-hidden />
+                          <span aria-hidden className="text-2xl leading-none">−</span>
                         </button>
                       </nav>
                     )}
@@ -4246,9 +4974,10 @@ export function App() {
                         >
                           <X size={15} aria-hidden />
                         </button>
-                        {ferramentaAtiva === "nota" && (
+                        {ferramentaAtiva === "notas" && (
                       <div>
-                        <h3 className="font-serif text-base font-bold">Editar nota</h3>
+                        <h3 className="font-serif text-base font-bold">Notas</h3>
+                        <LinhaDica dica={dicaSimbolo} />
                         {ultimoAtalho && (
                           <p
                             role="status"
@@ -4317,7 +5046,7 @@ export function App() {
                                 htmlFor="tipo-figura"
                                 className="text-sm font-medium"
                               >
-                                Tipo de figura
+                                Tipo
                                 {selecoes.length > 1
                                   ? ` · ${selecoes.length} selecionadas`
                                   : ""}
@@ -4364,62 +5093,33 @@ export function App() {
                                   </label>
                                 </div>
                                 <div className="mt-1 grid grid-cols-2 gap-2">
+                                  {(
+                                    [
+                                      ["↓−", "Descer um semitom (seta para baixo)", () => moverSemitons(-1, "↓ −1 semitom")],
+                                      ["↑+", "Subir um semitom (seta para cima)", () => moverSemitons(1, "↑ +1 semitom")],
+                                      ["−", "Descer um grau da escala (tecla −)", () => moverGrau(-1, "− grau")],
+                                      ["+", "Subir um grau da escala (tecla +)", () => moverGrau(1, "+ grau")],
+                                      ["⇓8", "Descer uma oitava (Shift + seta para baixo)", () => moverOitava(-1, "Shift+↓")],
+                                      ["⇑8", "Subir uma oitava (Shift + seta para cima)", () => moverOitava(1, "Shift+↑")],
+                                    ] as [string, string, () => void][]
+                                  ).map(([simbolo, nome, acao]) => (
+                                    <BotaoSimbolo
+                                      key={nome}
+                                      simbolo={simbolo}
+                                      nome={nome}
+                                      onClick={acao}
+                                      onDica={setDicaSimbolo}
+                                      className="px-3 py-2 text-lg"
+                                    />
+                                  ))}
                                   <button
                                     type="button"
-                                    title="Descer um semitom (seta para baixo)"
-                                    className="rounded-lg border border-[var(--border)] px-3 py-2"
-                                    onClick={() => moverSemitons(-1, "↓ −1 semitom")}
-                                  >
-                                    ↓ − semitom
-                                  </button>
-                                  <button
-                                    type="button"
-                                    title="Subir um semitom (seta para cima)"
-                                    className="rounded-lg border border-[var(--border)] px-3 py-2"
-                                    onClick={() => moverSemitons(1, "↑ +1 semitom")}
-                                  >
-                                    ↑ + semitom
-                                  </button>
-                                  <button
-                                    type="button"
-                                    title="Descer um grau da escala (tecla −)"
-                                    className="inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--border)] px-3 py-2"
-                                    onClick={() => moverGrau(-1, "− grau")}
-                                  >
-                                    <ArrowDown size={16} aria-hidden /> − grau
-                                  </button>
-                                  <button
-                                    type="button"
-                                    title="Subir um grau da escala (tecla +)"
-                                    className="inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--border)] px-3 py-2"
-                                    onClick={() => moverGrau(1, "+ grau")}
-                                  >
-                                    <ArrowUp size={16} aria-hidden /> + grau
-                                  </button>
-                                  <button
-                                    type="button"
-                                    title="Descer uma oitava (Shift + seta para baixo)"
-                                    className="rounded-lg border border-[var(--border)] px-3 py-2 text-sm"
-                                    onClick={() => moverOitava(-1, "Shift+↓")}
-                                  >
-                                    Shift+↓ oitava
-                                  </button>
-                                  <button
-                                    type="button"
-                                    title="Subir uma oitava (Shift + seta para cima)"
-                                    className="rounded-lg border border-[var(--border)] px-3 py-2 text-sm"
-                                    onClick={() => moverOitava(1, "Shift+↑")}
-                                  >
-                                    Shift+↑ oitava
-                                  </button>
-                                  <button
-                                    type="button"
+                                    aria-label="Ouvir a nota selecionada (Enter)"
                                     title="Ouvir a nota selecionada (Enter)"
-                                    className="col-span-2 inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--border)] px-3 py-2"
+                                    className="col-span-2 inline-flex items-center justify-center rounded-lg border border-[var(--border)] px-3 py-2"
                                     onClick={ouvirNota}
                                   >
-                                    <Volume2 size={16} aria-hidden /> Ouvir nota
-                                    (Enter)
+                                    <Volume2 size={18} aria-hidden />
                                   </button>
                                 </div>
                               </div>
@@ -4435,40 +5135,69 @@ export function App() {
                                   ([ menor · ] maior · . ponto)
                                 </span>
                               </p>
-                              <div className="mt-1 flex flex-wrap gap-2">
+                              <div className="mt-1 flex flex-wrap gap-1.5">
                                 {FIGURAS.map((f) => (
-                                  <button
+                                  <BotaoSimbolo
                                     key={f.valor}
-                                    type="button"
-                                    aria-pressed={
-                                      notaSelecionada.figura === f.valor
+                                    simbolo={
+                                      notaSelecionada.pausa ? (
+                                        <GlifoPausa figura={f.valor} />
+                                      ) : (
+                                        <GlifoFigura figura={f.valor} />
+                                      )
                                     }
-                                    className={`rounded-lg px-3 py-2 ${
-                                      notaSelecionada.figura === f.valor
-                                        ? "bg-[var(--accent)] font-medium text-[var(--on-accent)]"
-                                        : "border border-[var(--border)]"
-                                    }`}
+                                    nome={`Figura ${f.nome} ([ menor · ] maior)`}
+                                    ativo={notaSelecionada.figura === f.valor}
                                     onClick={() =>
                                       trocarValorAtual(f.valor, null)
                                     }
-                                  >
-                                    {f.nome}
-                                  </button>
+                                    onDica={setDicaSimbolo}
+                                    className="px-1.5 py-1"
+                                  />
                                 ))}
-                                <button
-                                  type="button"
-                                  aria-pressed={notaSelecionada.pontos > 0}
-                                  className={`rounded-lg px-3 py-2 ${
-                                    notaSelecionada.pontos > 0
-                                      ? "bg-[var(--accent)] font-medium text-[var(--on-accent)]"
-                                      : "border border-[var(--border)]"
-                                  }`}
-                                  title="Ponto de aumento (tecla .)"
+                              </div>
+                              {/* ponto de aumento não é figura: é
+                                  modificador da figura selecionada,
+                                  fora da fileira de valores */}
+                              <div className="mt-2 flex items-center gap-2">
+                                <span className="text-sm font-medium">
+                                  Ponto de aumento
+                                </span>
+                                <BotaoSimbolo
+                                  simbolo={
+                                    notaSelecionada.pausa ? (
+                                      <GlifoPausa
+                                        figura={notaSelecionada.figura}
+                                        pontos={Math.max(1, notaSelecionada.pontos)}
+                                        tamanho={30}
+                                      />
+                                    ) : (
+                                      <GlifoFigura
+                                        figura={notaSelecionada.figura}
+                                        pontos={Math.max(1, notaSelecionada.pontos)}
+                                        tamanho={30}
+                                      />
+                                    )
+                                  }
+                                  nome={`Ponto de aumento na figura selecionada — agora ${
+                                    notaSelecionada.pontos === 0
+                                      ? "sem ponto"
+                                      : notaSelecionada.pontos === 1
+                                        ? "1 ponto"
+                                        : "2 pontos"
+                                  }; clicar alterna (tecla .)`}
+                                  ativo={notaSelecionada.pontos > 0}
                                   onClick={() => alternarPonto(". ponto")}
-                                >
-                                  Ponto
-                                  {notaSelecionada.pontos > 1 ? "s (2)" : ""}
-                                </button>
+                                  onDica={setDicaSimbolo}
+                                  className="px-2 py-1"
+                                />
+                                <span className="text-xs text-[var(--dim)]">
+                                  {notaSelecionada.pontos === 0
+                                    ? "sem ponto"
+                                    : notaSelecionada.pontos === 1
+                                      ? "1 ponto"
+                                      : "2 pontos"}
+                                </span>
                               </div>
                               {compassoNaoFecha && soma && (
                                 <p
@@ -4492,6 +5221,8 @@ export function App() {
                                 {[
                                   ["Espaço / P", "no modo Tocar, toca/pausa o player; no Editar, ouve a nota"],
                                   ["Clique no sinal", "seleciona arcada/fermata/ligadura…; arcada de novo vira"],
+                                  ["Clique na linha/espaço", "com a nota selecionada, move a nota para aquela altura dentro do compasso"],
+                                  ["Arrastar a nota", "arrastar a nota selecionada na vertical move a altura (prévia com o nome; salva ao soltar)"],
                                   ["↑ / ↓", "altura: sobe/desce 1 semitom"],
                                   ["Shift+↑ / Shift+↓", "sobe/desce 1 oitava"],
                                   ["+ / −", "sobe/desce 1 grau da escala"],
@@ -4502,7 +5233,7 @@ export function App() {
                                   ["V / Shift+V", "arcada para cima / para baixo"],
                                   ["B / N / #", "bemol / bequadro / sustenido"],
                                   ["K", "staccato"],
-                                  ["Delete", "apaga o elemento selecionado"],
+                                  ["Delete", "apaga o elemento — nota vira silêncio do mesmo valor, compasso fechado"],
                                   ["Alt+Delete", "apaga os sinais da nota"],
                                   ["Alt+A–G", "insere nota depois da selecionada"],
                                   ["Alt+R", "insere pausa depois da selecionada"],
@@ -4550,11 +5281,18 @@ export function App() {
                       </div>
 
                         )}
-                        {ferramentaAtiva === "sinais" && (
+                        {ferramentaAtiva !== "dinamicas" && ferramentaAtiva !== "barras" && (
                       <div>
-                        <h3 className="font-serif text-base font-bold">
-                          Sinais e inserção
-                        </h3>
+                        {ferramentaAtiva !== "notas" && (
+                          <h3 className="font-serif text-base font-bold">
+                            {{
+                              acidentes: "Acidentes",
+                              arcadas: "Arcadas",
+                              ligaduras: "Ligaduras",
+                              articulacoes: "Articulações e ornamentos",
+                            }[ferramentaAtiva] ?? ""}
+                          </h3>
+                        )}
                         {mensagemFerramenta && (
                           <p
                             role={
@@ -4572,144 +5310,398 @@ export function App() {
                           </p>
                         )}
 
+                        <LinhaDica dica={dicaSimbolo} />
+
+                        {ferramentaAtiva === "ligaduras" && (
+                        <>
                         <p className="mt-3 text-sm font-medium">
                           Ligaduras e arcos
                         </p>
-                        <div className="mt-1 grid grid-cols-2 gap-2">
-                          <button
-                            type="button"
+                        <div className="mt-1 grid grid-cols-4 gap-2">
+                          <BotaoSimbolo
+                            simbolo={<GlifoLigadura tamanho={26} />}
+                            nome="Ligadura de valor (L) — entre notas da mesma altura"
                             disabled={selecoes.length < 2}
                             onClick={ligarSelecionadas}
-                            title="Ligadura de prolongação entre notas da mesma altura (tecla L)"
-                            className="rounded-lg border border-[var(--border)] px-2 py-2 text-sm disabled:opacity-40"
-                          >
-                            ‿ Ligadura de valor (L)
-                          </button>
-                          <button
-                            type="button"
+                            onDica={setDicaSimbolo}
+                          />
+                          <BotaoSimbolo
+                            simbolo={<GlifoLigadura frase tamanho={26} />}
+                            nome="Arco de frase (S) — da primeira à última nota selecionada, só nesta voz"
                             disabled={selecoes.length < 2}
                             onClick={arcoSelecionadas}
-                            title="Arco de frase entre a primeira e a última nota selecionada, ancorado só nesta voz (tecla S)"
-                            className="rounded-lg border border-[var(--border)] px-2 py-2 text-sm disabled:opacity-40"
-                          >
-                            ⌒ Arco de frase (S)
-                          </button>
-                          <button
-                            type="button"
+                            onDica={setDicaSimbolo}
+                          />
+                          <BotaoSimbolo
+                            simbolo={<GlifoLigadura apagar tamanho={26} />}
+                            nome="Apagar ligadura de valor das notas selecionadas (Shift+L)"
                             onClick={apagarLigaduraSelecionadas}
-                            title="Apaga a ligadura de prolongação das notas selecionadas (Shift+L)"
-                            className="rounded-lg border border-[var(--border)] px-2 py-2 text-sm"
-                          >
-                            Apagar ligadura
-                          </button>
-                          <button
-                            type="button"
+                            onDica={setDicaSimbolo}
+                          />
+                          <BotaoSimbolo
+                            simbolo={<GlifoLigadura frase apagar tamanho={26} />}
+                            nome="Apagar arco de frase das notas selecionadas (Shift+S)"
                             onClick={apagarArcoSelecionadas}
-                            title="Apaga o arco de frase das notas selecionadas, início e fim (Shift+S)"
-                            className="rounded-lg border border-[var(--border)] px-2 py-2 text-sm"
-                          >
-                            Apagar arco
-                          </button>
+                            onDica={setDicaSimbolo}
+                          />
                         </div>
+                        <div className="mt-2 grid grid-cols-3 gap-2">
+                          <BotaoSimbolo
+                            simbolo={<GlifoGlissando tamanho={26} />}
+                            nome="Glissando — linha ondulada da primeira à última nota selecionada"
+                            disabled={selecoes.length < 2}
+                            onClick={glissandoSelecionadas}
+                            onDica={setDicaSimbolo}
+                          />
+                          <BotaoSimbolo
+                            simbolo="8va"
+                            nome="Linha de oitava acima (8va) sobre o trecho selecionado"
+                            disabled={selecoes.length < 2}
+                            onClick={() => linhaOitavaSelecionadas("8va")}
+                            onDica={setDicaSimbolo}
+                            className="font-serif text-base italic"
+                          />
+                          <BotaoSimbolo
+                            simbolo="8vb"
+                            nome="Linha de oitava abaixo (8vb) sob o trecho selecionado"
+                            disabled={selecoes.length < 2}
+                            onClick={() => linhaOitavaSelecionadas("8vb")}
+                            onDica={setDicaSimbolo}
+                            className="font-serif text-base italic"
+                          />
+                        </div>
+                        </>
+                        )}
 
-                        <p className="mt-3 text-sm font-medium">Acidentes</p>
-                        <div className="mt-1 grid grid-cols-3 gap-2">
+                        {ferramentaAtiva === "acidentes" && (
+                        <>
+                        <div className="mt-1 grid grid-cols-5 gap-2">
                           {(
                             [
-                              [-1, "♭ Bemol (B)"],
-                              [0, "♮ Bequadro (N)"],
-                              [1, "♯ Sustenido (#)"],
-                            ] as [number, string][]
-                          ).map(([alteracao, rotulo]) => (
-                            <button
-                              key={rotulo}
-                              type="button"
+                              [-2, "E264", "Dobrado bemol", 34],
+                              [-1, "E260", "Bemol (B)", 34],
+                              [0, "E261", "Bequadro (N)", 34],
+                              [1, "E262", "Sustenido (#)", 34],
+                              [2, "E263", "Dobrado sustenido", 20],
+                            ] as [number, string, string, number][]
+                          ).map(([alteracao, simbolo, nome, tamanho]) => (
+                            <BotaoSimbolo
+                              key={nome}
+                              simbolo={<Glifo codigo={simbolo} tamanho={tamanho} />}
+                              nome={nome}
                               disabled={quantidadeNotasAltura === 0}
-                              aria-pressed={
+                              ativo={
+                                Boolean(notaSelecionada) &&
+                                !notaSelecionada?.pausa &&
                                 notaSelecionada?.alteracao === alteracao
                               }
                               onClick={() => acidenteSelecionada(alteracao)}
-                              className={`rounded-lg px-2 py-2 text-sm disabled:opacity-40 ${
-                                notaSelecionada &&
-                                !notaSelecionada.pausa &&
-                                notaSelecionada.alteracao === alteracao
-                                  ? "bg-[var(--accent)] font-medium text-[var(--on-accent)]"
-                                  : "border border-[var(--border)]"
-                              }`}
-                            >
-                              {rotulo}
-                            </button>
+                              onDica={setDicaSimbolo}
+                            />
                           ))}
                         </div>
-
-                        <p className="mt-3 text-sm font-medium">
-                          Sinais e arcadas
-                        </p>
-                        <div className="mt-1 flex flex-wrap gap-2">
+                        <div className="mt-2 grid grid-cols-3 gap-2">
+                          <BotaoSimbolo
+                            simbolo={
+                              <span className="flex items-center gap-0.5">
+                                <Glifo codigo="E262" tamanho={24} />
+                                <span aria-hidden className="text-base">⇄</span>
+                                <Glifo codigo="E260" tamanho={24} />
+                              </span>
+                            }
+                            nome="Enarmônico — reescreve com o mesmo som (Dó♯ ↔ Ré♭)"
+                            disabled={quantidadeNotasAltura === 0}
+                            onClick={enarmonicoSelecionada}
+                            onDica={setDicaSimbolo}
+                          />
+                          <BotaoSimbolo
+                            simbolo={<GlifoCortesia tamanho={32} />}
+                            nome="Acidente de cortesia (advertência, entre parênteses)"
+                            disabled={quantidadeNotasAltura === 0}
+                            onClick={cortesiaSelecionadas}
+                            onDica={setDicaSimbolo}
+                          />
+                          <BotaoSimbolo
+                            simbolo="−"
+                            nome="Apagar acidente — volta à alteração da armadura"
+                            disabled={quantidadeNotasAltura === 0}
+                            onClick={() =>
+                              notaSelecionada &&
+                              selecao &&
+                              aplicarFerramenta((doc) =>
+                                apagarAcidente(doc, selecao, notaSelecionada, info.fifths),
+                              )
+                            }
+                            onDica={setDicaSimbolo}
+                          />
+                        </div>
+                        <label
+                          htmlFor="armadura"
+                          className="mt-4 block text-sm font-medium"
+                        >
+                          Armadura de clave
+                        </label>
+                        <select
+                          id="armadura"
+                          value={info.fifths}
+                          onChange={(e) =>
+                            aplicarEdicao((doc) =>
+                              editarArmadura(doc, Number(e.target.value)),
+                            )
+                          }
+                          className="mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2"
+                        >
+                          {[-7, -6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7].map(
+                            (f) => (
+                              <option key={f} value={f}>
+                                {nomeTonalidade(f)}
+                              </option>
+                            ),
+                          )}
+                        </select>
+                        <p className="mt-4 text-sm font-medium">Clave da pauta</p>
+                        <div className="mt-1 grid grid-cols-4 gap-2">
                           {(
                             [
-                              ["fermata", "𝄐 Fermata (F)", notaSelecionada?.fermata],
-                              [
-                                "respiracao",
-                                "ʼ Vírgula (,)",
-                                notaSelecionada?.respiro,
-                              ],
+                              ["G", 2, "E050", "Clave de Sol a partir deste compasso", 40],
+                              ["F", 4, "E062", "Clave de Fá a partir deste compasso", 30],
+                              ["C", 3, "E05C", "Clave de Dó na 3ª linha (viola) a partir deste compasso", 34],
+                              ["C", 4, "E05C", "Clave de Dó na 4ª linha (tenor) a partir deste compasso", 34],
+                            ] as ["G" | "F" | "C", number, string, string, number][]
+                          ).map(([sinal, linha, simbolo, nome, tamanho]) => (
+                            <BotaoSimbolo
+                              key={nome}
+                              simbolo={
+                                <span className="flex items-start">
+                                  <Glifo codigo={simbolo} tamanho={tamanho} />
+                                  {sinal === "C" && (
+                                    <span aria-hidden className="text-xs font-semibold">
+                                      {linha}
+                                    </span>
+                                  )}
+                                </span>
+                              }
+                              nome={nome}
+                              disabled={!selecao}
+                              onClick={() => claveNaSelecao(sinal, linha)}
+                              onDica={setDicaSimbolo}
+                            />
+                          ))}
+                        </div>
+                        </>
+                        )}
+
+                        {ferramentaAtiva === "arcadas" && (
+                        <>
+                        <div className="mt-1 grid grid-cols-2 gap-2">
+                          {(
+                            [
                               [
                                 "arcada-baixo",
-                                "⊓ Arco p/ baixo (Shift+V)",
+                                "E610",
+                                "Arcada para baixo (Shift+V)",
                                 notaSelecionada?.arcada === "baixo",
+                                24,
                               ],
                               [
                                 "arcada-cima",
-                                "∨ Arco p/ cima (V)",
+                                "E612",
+                                "Arcada para cima (V)",
                                 notaSelecionada?.arcada === "cima",
+                                28,
+                              ],
+                            ] as [
+                              SinalFerramenta,
+                              string,
+                              string,
+                              boolean | undefined,
+                              number,
+                            ][]
+                          ).map(([sinal, simbolo, nome, ativo, tamanho]) => (
+                            <BotaoSimbolo
+                              key={sinal}
+                              simbolo={<Glifo codigo={simbolo} tamanho={tamanho} />}
+                              nome={nome}
+                              disabled={!notaSelecionada}
+                              ativo={Boolean(ativo)}
+                              onClick={() => sinalSelecionadas(sinal)}
+                              onDica={setDicaSimbolo}
+                            />
+                          ))}
+                        </div>
+                        <p className="mt-4 text-sm font-medium">Dedilhado</p>
+                        <div className="mt-1 grid grid-cols-5 gap-2">
+                          {["0", "1", "2", "3", "4"].map((dedo) => (
+                            <BotaoSimbolo
+                              key={dedo}
+                              simbolo={dedo}
+                              nome={
+                                dedo === "0"
+                                  ? "Dedilhado 0 — corda solta (de novo apaga)"
+                                  : `Dedilhado ${dedo} (de novo apaga)`
+                              }
+                              disabled={!notaSelecionada || notaSelecionada.pausa}
+                              ativo={notaSelecionada?.dedilhado === dedo}
+                              onClick={() => dedilhadoSelecionadas(dedo)}
+                              onDica={setDicaSimbolo}
+                              className="font-serif text-lg"
+                            />
+                          ))}
+                        </div>
+                        <p className="mt-4 text-sm font-medium">Técnica de cordas</p>
+                        <div className="mt-1 flex flex-wrap gap-2">
+                          {(
+                            [
+                              "pizz.",
+                              "arco",
+                              "sul pont.",
+                              "con sordino",
+                              "senza sordino",
+                              "col legno",
+                              "div.",
+                              "unis.",
+                            ] as string[]
+                          ).map((textoDirecao) => (
+                            <BotaoSimbolo
+                              key={textoDirecao}
+                              simbolo={textoDirecao}
+                              nome={`Texto “${textoDirecao}” na nota selecionada (de novo apaga)`}
+                              disabled={!selecao}
+                              onClick={() => textoNaSelecao(textoDirecao)}
+                              onDica={setDicaSimbolo}
+                              className="px-3 font-serif text-base italic"
+                            />
+                          ))}
+                        </div>
+                        </>
+                        )}
+                        {ferramentaAtiva === "articulacoes" && (
+                        <>
+                        <div className="mt-1 grid grid-cols-5 gap-2">
+                          {(
+                            [
+                              ["fermata", "E4C0", "Fermata (F)", notaSelecionada?.fermata, 26],
+                              [
+                                "respiracao",
+                                "E4CE",
+                                "Vírgula de respiração (,)",
+                                notaSelecionada?.respiro,
+                                28,
+                              ],
+                              [
+                                "fermata-invertida",
+                                "E4C1",
+                                "Fermata invertida",
+                                undefined,
+                                26,
                               ],
                               [
                                 "staccato",
-                                "· Staccato (K)",
+                                "E4A2",
+                                "Staccato (K)",
                                 notaSelecionada?.staccato,
+                                15,
                               ],
-                              ["acento", "> Acento", notaSelecionada?.acento],
-                              ["tenuto", "— Tenuto", notaSelecionada?.tenuto],
+                              ["acento", "E4A0", "Acento", notaSelecionada?.acento, 22],
+                              ["tenuto", "E4A4", "Tenuto", notaSelecionada?.tenuto, 18],
                               [
                                 "marcato",
-                                "∧ Marcato",
+                                "E4AC",
+                                "Marcato",
                                 notaSelecionada?.marcato,
+                                25,
                               ],
-                            ] as [SinalFerramenta, string, boolean | undefined][]
-                          ).map(([sinal, rotulo, ativo]) => (
-                            <button
+                              [
+                                "staccatissimo",
+                                "E4A8",
+                                "Staccatissimo",
+                                notaSelecionada?.staccatissimo,
+                                25,
+                              ],
+                              [
+                                "caesura",
+                                "E4D1",
+                                "Cesura (corte //)",
+                                notaSelecionada?.caesura,
+                                28,
+                              ],
+                            ] as [
+                              SinalFerramenta,
+                              string,
+                              string,
+                              boolean | undefined,
+                              number,
+                            ][]
+                          ).map(([sinal, simbolo, nome, ativo, tamanho]) => (
+                            <BotaoSimbolo
                               key={sinal}
-                              type="button"
+                              simbolo={<Glifo codigo={simbolo} tamanho={tamanho} />}
+                              nome={nome}
                               disabled={!notaSelecionada}
-                              aria-pressed={Boolean(ativo)}
+                              ativo={Boolean(ativo)}
                               onClick={() => sinalSelecionadas(sinal)}
-                              className={`rounded-lg px-2.5 py-2 text-sm disabled:opacity-40 ${
-                                ativo
-                                  ? "bg-[var(--accent)] font-medium text-[var(--on-accent)]"
-                                  : "border border-[var(--border)]"
-                              }`}
-                            >
-                              {rotulo}
-                            </button>
+                              onDica={setDicaSimbolo}
+                            />
                           ))}
-                          <button
-                            type="button"
-                            disabled={!notaSelecionada}
-                            aria-pressed={(notaSelecionada?.pontos ?? 0) > 0}
-                            onClick={() => alternarPonto(". ponto")}
-                            title="Ponto de aumento (tecla .)"
-                            className={`rounded-lg px-2.5 py-2 text-sm disabled:opacity-40 ${
-                              (notaSelecionada?.pontos ?? 0) > 0
-                                ? "bg-[var(--accent)] font-medium text-[var(--on-accent)]"
-                                : "border border-[var(--border)]"
-                            }`}
-                          >
-                            . Ponto de aumento
-                          </button>
                         </div>
+                        <p className="mt-4 text-sm font-medium">Ornamentos</p>
+                        <div className="mt-1 grid grid-cols-4 gap-2">
+                          {(
+                            [
+                              ["trill-mark", "E566", "Trinado (tr)", 26],
+                              ["mordent", "E56D", "Mordente", 26],
+                              ["inverted-mordent", "E56C", "Mordente invertido", 26],
+                              ["turn", "E567", "Grupeto", 21],
+                              ["inverted-turn", "E568", "Grupeto invertido", 21],
+                              ["arpeggiate", "", "Arpejo (acorde quebrado, grave→agudo)", 32],
+                              ["arpeggiate-down", "", "Arpejo reverso (agudo→grave)", 32],
+                              ["tremolo", "E222", "Tremolo (3 travessões)", 30],
+                            ] as [OrnamentoFerramenta, string, string, number][]
+                          ).map(([ornamento, simbolo, nome, tamanho]) => (
+                            <BotaoSimbolo
+                              key={ornamento}
+                              simbolo={
+                                ornamento.startsWith("arpeggiate") ? (
+                                  <GlifoArpejo
+                                    reverso={ornamento === "arpeggiate-down"}
+                                    tamanho={32}
+                                  />
+                                ) : (
+                                  <Glifo codigo={simbolo} tamanho={tamanho} />
+                                )
+                              }
+                              nome={nome}
+                              disabled={!notaSelecionada || notaSelecionada.pausa}
+                              ativo={
+                                ornamento.startsWith("arpeggiate")
+                                  ? Boolean(notaSelecionada?.arpejo)
+                                  : notaSelecionada?.ornamento === ornamento
+                              }
+                              onClick={() => ornamentoSelecionadas(ornamento)}
+                              onDica={setDicaSimbolo}
+                            />
+                          ))}
+                          <BotaoSimbolo
+                            simbolo={<GlifoApojatura curta tamanho={40} />}
+                            nome="Apojatura curta/breve — colcheia pequena com corte na haste, antes da nota selecionada; não conta tempo"
+                            disabled={!notaSelecionada || notaSelecionada.pausa}
+                            onClick={() => apojaturaSelecionada(true)}
+                            onDica={setDicaSimbolo}
+                          />
+                          <BotaoSimbolo
+                            simbolo={<GlifoApojatura curta={false} tamanho={40} />}
+                            nome="Apojatura real/longa — semínima pequena sem corte, antes da nota selecionada; rouba valor da nota real"
+                            disabled={!notaSelecionada || notaSelecionada.pausa}
+                            onClick={() => apojaturaSelecionada(false)}
+                            onDica={setDicaSimbolo}
+                          />
+                        </div>
+                        </>
+                        )}
 
-                        <p className="mt-3 text-sm font-medium">
+                        {ferramentaAtiva === "notas" && (
+                        <>
+                        <p className="mt-4 text-sm font-medium">
                           Inserir nota, pausa ou acorde
                         </p>
                         <div className="mt-1 grid grid-cols-4 gap-2">
@@ -4723,8 +5715,9 @@ export function App() {
                             <select
                               id="inserir-passo"
                               value={inserirPasso}
+                              disabled={inserirPausa}
                               onChange={(e) => setInserirPasso(e.target.value)}
-                              className="mt-0.5 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-2 text-sm"
+                              className="mt-0.5 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-2 text-sm disabled:opacity-40"
                             >
                               {(
                                 [
@@ -4753,10 +5746,11 @@ export function App() {
                             <select
                               id="inserir-oitava"
                               value={inserirOitava}
+                              disabled={inserirPausa}
                               onChange={(e) =>
                                 setInserirOitava(Number(e.target.value))
                               }
-                              className="mt-0.5 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-2 text-sm"
+                              className="mt-0.5 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-2 text-sm disabled:opacity-40"
                             >
                               {[2, 3, 4, 5, 6].map((o) => (
                                 <option key={o} value={o}>
@@ -4767,258 +5761,160 @@ export function App() {
                           </div>
                           <div className="col-span-2">
                             <label
-                              htmlFor="inserir-figura"
+                              htmlFor="inserir-tipo"
                               className="text-xs text-[var(--dim)]"
                             >
-                              Figura
+                              Tipo
                             </label>
                             <select
-                              id="inserir-figura"
-                              value={inserirFigura}
-                              onChange={(e) => setInserirFigura(e.target.value)}
+                              id="inserir-tipo"
+                              value={inserirPausa ? "silencio" : "som"}
+                              onChange={(e) =>
+                                setInserirPausa(e.target.value === "silencio")
+                              }
                               className="mt-0.5 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-2 text-sm"
                             >
-                              {FIGURAS.map((f) => (
-                                <option key={f.valor} value={f.valor}>
-                                  {f.nome}
-                                </option>
-                              ))}
+                              <option value="som">Som (nota)</option>
+                              <option value="silencio">
+                                Silêncio (pausa)
+                              </option>
                             </select>
                           </div>
                         </div>
-                        <div className="mt-2 flex flex-wrap gap-2">
-                          <button
-                            type="button"
-                            disabled={!notaSelecionada}
-                            onClick={() => inserirNaSelecao("depois")}
-                            className="rounded-lg border border-[var(--accent)] px-3 py-2 text-sm font-medium text-[var(--accent-strong)] disabled:opacity-40"
-                          >
-                            Inserir nota depois
-                          </button>
-                          <button
-                            type="button"
-                            disabled={!notaSelecionada}
-                            onClick={() => inserirNaSelecao("antes")}
-                            className="rounded-lg border border-[var(--border)] px-3 py-2 text-sm disabled:opacity-40"
-                          >
-                            Inserir antes
-                          </button>
-                          <button
-                            type="button"
-                            disabled={!notaSelecionada}
-                            onClick={() => inserirNaSelecao("depois", true)}
-                            className="rounded-lg border border-[var(--border)] px-3 py-2 text-sm disabled:opacity-40"
-                          >
-                            Inserir pausa depois
-                          </button>
-                          <button
-                            type="button"
-                            disabled={!notaSelecionada || notaSelecionada.pausa}
-                            onClick={() => inserirNaSelecao("acorde")}
-                            className="rounded-lg border border-[var(--border)] px-3 py-2 text-sm disabled:opacity-40"
-                          >
-                            Adicionar ao acorde
-                          </button>
-                          <button
-                            type="button"
-                            disabled={!notaSelecionada}
-                            onClick={() => inserirNaSelecao("substituir")}
-                            className="rounded-lg border border-[var(--border)] px-3 py-2 text-sm disabled:opacity-40"
-                          >
-                            Substituir selecionado
-                          </button>
-                          <button
-                            type="button"
-                            aria-pressed={inserirPontos > 0}
+                        <div className="mt-2 flex flex-wrap gap-1.5" aria-label="Figura da nota ou pausa inserida">
+                          {FIGURAS.map((f) => (
+                            <BotaoSimbolo
+                              key={f.valor}
+                              simbolo={
+                                inserirPausa ? (
+                                  <GlifoPausa figura={f.valor} />
+                                ) : (
+                                  <GlifoFigura figura={f.valor} />
+                                )
+                              }
+                              nome={`Figura ${f.nome} para inserir`}
+                              ativo={inserirFigura === f.valor}
+                              onClick={() => setInserirFigura(f.valor)}
+                              onDica={setDicaSimbolo}
+                              className="px-1.5 py-1"
+                            />
+                          ))}
+                        </div>
+                        <div className="mt-2 flex items-center gap-2">
+                          <span className="text-sm font-medium">
+                            Ponto de aumento
+                          </span>
+                          <BotaoSimbolo
+                            simbolo={
+                              inserirPausa ? (
+                                <GlifoPausa
+                                  figura={inserirFigura}
+                                  pontos={Math.max(1, inserirPontos)}
+                                  tamanho={30}
+                                />
+                              ) : (
+                                <GlifoFigura
+                                  figura={inserirFigura}
+                                  pontos={Math.max(1, inserirPontos)}
+                                  tamanho={30}
+                                />
+                              )
+                            }
+                            nome={`Ponto de aumento da figura inserida — agora ${
+                              inserirPontos === 0
+                                ? "sem ponto"
+                                : inserirPontos === 1
+                                  ? "1 ponto"
+                                  : "2 pontos"
+                            }; clicar alterna`}
+                            ativo={inserirPontos > 0}
                             onClick={() =>
                               setInserirPontos((p) => (p + 1) % 3)
                             }
-                            title="Ponto de aumento da nota inserida"
-                            className={`rounded-lg px-3 py-2 text-sm disabled:opacity-40 ${
-                              inserirPontos > 0
-                                ? "bg-[var(--accent)] font-medium text-[var(--on-accent)]"
-                                : "border border-[var(--border)]"
-                            }`}
-                          >
-                            . Ponto{inserirPontos > 1 ? "s (2)" : ""}
-                          </button>
-                          <button
-                            type="button"
-                            aria-pressed={modoInserir}
+                            onDica={setDicaSimbolo}
+                            className="px-2 py-1"
+                          />
+                          <span className="text-xs text-[var(--dim)]">
+                            {inserirPontos === 0
+                              ? "sem ponto"
+                              : inserirPontos === 1
+                                ? "1 ponto"
+                                : "2 pontos"}
+                          </span>
+                        </div>
+                        <div className="mt-2 grid grid-cols-4 gap-2">
+                          <BotaoSimbolo
+                            simbolo="+"
+                            nome={
+                              inserirPausa
+                                ? "Inserir pausa depois da selecionada (+)"
+                                : "Inserir nota depois da selecionada (+)"
+                            }
+                            disabled={!notaSelecionada}
+                            onClick={() => inserirNaSelecao("depois", inserirPausa)}
+                            onDica={setDicaSimbolo}
+                            className="border-[var(--accent)] font-bold text-[var(--accent-strong)]"
+                          />
+                          <BotaoSimbolo
+                            simbolo="←+"
+                            nome={
+                              inserirPausa
+                                ? "Inserir pausa antes da selecionada"
+                                : "Inserir nota antes da selecionada"
+                            }
+                            disabled={!notaSelecionada}
+                            onClick={() => inserirNaSelecao("antes", inserirPausa)}
+                            onDica={setDicaSimbolo}
+                            className="text-base"
+                          />
+                          <BotaoSimbolo
+                            simbolo={<GlifoAcorde tamanho={28} />}
+                            nome="Adicionar ao acorde (haste com 2 cabeças)"
+                            disabled={
+                              !notaSelecionada || notaSelecionada.pausa || inserirPausa
+                            }
+                            onClick={() => inserirNaSelecao("acorde")}
+                            onDica={setDicaSimbolo}
+                            className="py-1"
+                          />
+                          <BotaoSimbolo
+                            simbolo="⌖+"
+                            nome={`Inserir ao clicar na folha (${modoInserir ? "ligado" : "desligado"})`}
+                            ativo={modoInserir}
                             onClick={() => setModoInserir((v) => !v)}
-                            className={`rounded-lg px-3 py-2 text-sm font-medium ${
-                              modoInserir
-                                ? "bg-[var(--accent)] text-[var(--on-accent)]"
-                                : "border border-[var(--border)]"
-                            }`}
-                          >
-                            Inserir ao clicar {modoInserir ? "ligado" : "desligado"}
-                          </button>
+                            onDica={setDicaSimbolo}
+                            className="text-base"
+                          />
                         </div>
 
-                        <p className="mt-3 text-sm font-medium">Apagar</p>
-                        <div className="mt-1 grid grid-cols-2 gap-2">
-                          <button
-                            type="button"
+                        <div className="mt-3 grid grid-cols-2 gap-2">
+                          <BotaoSimbolo
+                            simbolo="−"
+                            nome="Apagar elemento selecionado — nota vira figura de silêncio do mesmo valor, compasso fechado (Delete)"
                             disabled={!notaSelecionada}
                             onClick={apagarSelecionadas}
-                            title="Apaga o elemento selecionado; nota vira pausa do mesmo valor (Delete)"
-                            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--erro)] px-2 py-2 text-sm font-medium text-[var(--erro)] disabled:opacity-40"
-                          >
-                            <Trash2 size={15} aria-hidden /> Apagar elemento
-                            (Del)
-                          </button>
-                          <button
-                            type="button"
+                            onDica={setDicaSimbolo}
+                            className="border-[var(--erro)] font-bold text-[var(--erro)]"
+                          />
+                          <BotaoSimbolo
+                            simbolo="−✦"
+                            nome="Apagar sinais da nota — arcadas, arcos, ligaduras, fermata, ornamentos (Alt+Delete)"
                             disabled={!notaSelecionada}
                             onClick={apagarSinaisSelecionadas}
-                            title="Apaga arcadas, arcos, ligaduras, fermata e articulações da nota (Alt+Delete)"
-                            className="rounded-lg border border-[var(--border)] px-2 py-2 text-sm disabled:opacity-40"
-                          >
-                            Apagar sinais (Alt+Del)
-                          </button>
+                            onDica={setDicaSimbolo}
+                            className="text-base"
+                          />
                         </div>
+                        </>
+                        )}
 
-                        <p className="mt-3 text-sm font-medium">
-                          Compassos, fórmula e andamento
-                        </p>
-                        <div className="mt-1 flex flex-wrap gap-2">
-                          <button
-                            type="button"
-                            disabled={!selecao}
-                            onClick={() =>
-                              selecao &&
-                              info?.formula &&
-                              aplicarFerramenta((doc) =>
-                                adicionarCompasso(
-                                  doc,
-                                  selecao.compasso,
-                                  info.formula!,
-                                ),
-                              )
-                            }
-                            className="rounded-lg border border-[var(--border)] px-3 py-2 text-sm disabled:opacity-40"
-                          >
-                            + Compasso depois
-                          </button>
-                          <button
-                            type="button"
-                            disabled={!selecao}
-                            onClick={() =>
-                              selecao &&
-                              aplicarFerramenta((doc) =>
-                                duplicarCompasso(doc, selecao.compasso),
-                              )
-                            }
-                            className="rounded-lg border border-[var(--border)] px-3 py-2 text-sm disabled:opacity-40"
-                          >
-                            Duplicar compasso
-                          </button>
-                          <button
-                            type="button"
-                            disabled={!selecao}
-                            onClick={() =>
-                              selecao &&
-                              aplicarFerramenta((doc) =>
-                                apagarCompasso(doc, selecao.compasso),
-                              )
-                            }
-                            className="rounded-lg border border-[var(--border)] px-3 py-2 text-sm disabled:opacity-40"
-                          >
-                            Apagar compasso
-                          </button>
-                        </div>
-                        <div className="mt-2 grid grid-cols-2 gap-2">
-                          <div>
-                            <label
-                              htmlFor="formula-nova"
-                              className="text-xs text-[var(--dim)]"
-                            >
-                              Fórmula
-                            </label>
-                            <div className="mt-0.5 flex gap-1.5">
-                              <select
-                                id="formula-nova"
-                                value={formulaNova}
-                                onChange={(e) => setFormulaNova(e.target.value)}
-                                className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-2 text-sm"
-                              >
-                                {[
-                                  "4/4",
-                                  "3/4",
-                                  "2/4",
-                                  "6/8",
-                                  "9/8",
-                                  "12/8",
-                                  "2/2",
-                                  "6/4",
-                                  "3/2",
-                                  "5/4",
-                                ].map((f) => (
-                                  <option key={f} value={f}>
-                                    {f}
-                                  </option>
-                                ))}
-                              </select>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const [n = 4, d = 4] = formulaNova
-                                    .split("/")
-                                    .map(Number);
-                                  aplicarFerramenta((doc) =>
-                                    definirFormula(doc, n, d),
-                                  );
-                                }}
-                                className="rounded-lg border border-[var(--border)] px-2.5 py-2 text-sm"
-                              >
-                                Aplicar
-                              </button>
-                            </div>
-                          </div>
-                          <div>
-                            <label
-                              htmlFor="andamento-novo"
-                              className="text-xs text-[var(--dim)]"
-                            >
-                              Andamento ♩ = bpm
-                            </label>
-                            <div className="mt-0.5 flex gap-1.5">
-                              <input
-                                id="andamento-novo"
-                                type="number"
-                                value={andamentoNovo}
-                                onChange={(e) =>
-                                  setAndamentoNovo(Number(e.target.value))
-                                }
-                                className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-2 text-sm"
-                              />
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  aplicarFerramenta((doc) =>
-                                    definirAndamento(
-                                      doc,
-                                      Math.min(
-                                        240,
-                                        Math.max(30, andamentoNovo || 84),
-                                      ),
-                                    ),
-                                  )
-                                }
-                                className="rounded-lg border border-[var(--border)] px-2.5 py-2 text-sm"
-                              >
-                                Aplicar
-                              </button>
-                            </div>
-                          </div>
-                        </div>
                       </div>
 
                         )}
-                        {ferramentaAtiva === "juntar" && (
+                        {ferramentaAtiva === "notas" && (
                       <div>
-                        <h3 className="font-serif text-base font-bold">Juntar notas</h3>
+                        <h3 className="mt-4 font-serif text-base font-bold">Quiáltera e agrupar</h3>
+                        <LinhaDica dica={dicaSimbolo} />
                         <p
                           role="status"
                           aria-live="polite"
@@ -5044,27 +5940,25 @@ export function App() {
                                     : ""
                                 }`}
                         </p>
-                        <p className="mt-2 text-xs text-[var(--dim)]">
-                          Shift+clique marca/desmarca notas. A seleção fica
-                          ao abrir as ferramentas; Esc ou clique fora da
-                          partitura limpa.
-                        </p>
                         <div className="mt-2 flex flex-wrap gap-2">
                           <button
                             type="button"
+                            aria-label="Adicionar próxima nota à seleção (Shift+→)"
                             onClick={() => navegar(1, true)}
-                            title="Adiciona a próxima nota à seleção (Shift+→)"
-                            className="rounded-lg border border-[var(--border)] px-3 py-2 text-sm"
+                            title="Adicionar próxima à seleção (Shift+→)" onMouseEnter={() => setDicaSimbolo("Adicionar próxima à seleção (Shift+→)")} onMouseLeave={() => setDicaSimbolo(null)} onFocus={() => setDicaSimbolo("Adicionar próxima à seleção (Shift+→)")} onBlur={() => setDicaSimbolo(null)} 
+                            className="rounded-lg border border-[var(--border)] px-3 py-2 text-lg leading-none"
                           >
-                            Adicionar próxima
+                            <span aria-hidden>+→</span>
                           </button>
                           <button
                             type="button"
+                            aria-label="Limpar seleção (Esc)"
                             onClick={limparSelecaoMultipla}
                             disabled={selecoes.length === 0}
-                            className="rounded-lg border border-[var(--border)] px-3 py-2 text-sm disabled:opacity-40"
+                            title="Limpar seleção (Esc)" onMouseEnter={() => setDicaSimbolo("Limpar seleção (Esc)")} onMouseLeave={() => setDicaSimbolo(null)} onFocus={() => setDicaSimbolo("Limpar seleção (Esc)")} onBlur={() => setDicaSimbolo(null)} 
+                            className="rounded-lg border border-[var(--border)] px-3 py-2 text-lg leading-none disabled:opacity-40"
                           >
-                            Limpar seleção
+                            <span aria-hidden>✕</span>
                           </button>
                         </div>
 
@@ -5097,38 +5991,83 @@ export function App() {
                           </div>
                         )}
                         <div className="mt-3 grid gap-2">
-                          <button
-                            type="button"
-                            disabled={selecoes.length < 2}
-                            onClick={juntarQuialteraSelecionadas}
-                            title="Junta a seleção em tercina/quiáltera (tecla T)"
-                            className="inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2.5 font-semibold text-[var(--on-accent)] shadow-sm disabled:opacity-40"
-                          >
-                            <Music4 size={17} aria-hidden />
-                            {selecoes.length >= 2
-                              ? `Juntar em ${nomeQuialtera(selecoes.length)} (${selecoes.length}:${normaisDaSelecao})`
-                              : "Juntar em tercina"}
-                          </button>
                           <div className="grid grid-cols-2 gap-2">
                             <button
                               type="button"
+                              aria-label={
+                                selecoes.length >= 2
+                                  ? `Juntar em ${nomeQuialtera(selecoes.length)} (${selecoes.length}:${normaisDaSelecao}) (tecla T)`
+                                  : "Juntar em tercina/quiáltera (tecla T)"
+                              }
                               disabled={selecoes.length < 2}
-                              onClick={ligarSelecionadas}
-                              title="Ligadura de prolongação entre as selecionadas (tecla L)"
-                              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--accent)] px-3 py-2.5 font-medium text-[var(--accent-strong)] disabled:opacity-40"
+                              onClick={juntarQuialteraSelecionadas}
+                              title="Juntar em tercina/quiáltera (T)" onMouseEnter={() => setDicaSimbolo("Juntar em tercina/quiáltera (tecla T)")} onMouseLeave={() => setDicaSimbolo(null)} onFocus={() => setDicaSimbolo("Juntar em tercina/quiáltera (tecla T)")} onBlur={() => setDicaSimbolo(null)} 
+                              className="inline-flex items-center justify-center gap-1 rounded-xl bg-[var(--accent)] px-3 py-2.5 font-serif text-lg font-bold italic text-[var(--on-accent)] shadow-sm disabled:opacity-40"
                             >
-                              <Link2 size={16} aria-hidden /> Ligar notas
+                              <span aria-hidden>
+                                {selecoes.length >= 2 ? selecoes.length : 3}
+                              </span>
+                              <Music4 size={17} aria-hidden />
                             </button>
                             <button
                               type="button"
+                              aria-label="Agrupar valores numa figura maior (tecla G)"
                               disabled={selecoes.length < 2}
                               onClick={agruparSelecionadas}
-                              title="Agrupa os valores numa figura maior (tecla G)"
-                              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--accent)] px-3 py-2.5 font-medium text-[var(--accent-strong)] disabled:opacity-40"
+                              title="Agrupar valores (G)" onMouseEnter={() => setDicaSimbolo("Agrupar valores numa figura maior (tecla G)")} onMouseLeave={() => setDicaSimbolo(null)} onFocus={() => setDicaSimbolo("Agrupar valores numa figura maior (tecla G)")} onBlur={() => setDicaSimbolo(null)} 
+                              className="inline-flex items-center justify-center rounded-xl border border-[var(--accent)] px-3 py-2.5 text-[var(--accent-strong)] disabled:opacity-40"
                             >
-                              <Layers size={16} aria-hidden /> Agrupar valores
+                              <Layers size={19} aria-hidden />
                             </button>
                           </div>
+                        </div>
+                        <div className="mt-2 grid grid-cols-4 gap-2">
+                          <BotaoSimbolo
+                            simbolo={<GlifoFeixe unir tamanho={32} />}
+                            nome="Unir o feixe (travessão) das figuras selecionadas"
+                            disabled={selecoes.length < 2}
+                            onClick={() =>
+                              aplicarFerramenta((doc) =>
+                                definirFeixe(doc, refsFerramenta, "unir"),
+                              )
+                            }
+                            onDica={setDicaSimbolo}
+                            className="text-base"
+                          />
+                          <BotaoSimbolo
+                            simbolo={<GlifoFeixe unir={false} tamanho={32} />}
+                            nome="Separar o feixe — bandeirolas individuais"
+                            disabled={selecoes.length < 2}
+                            onClick={() =>
+                              aplicarFerramenta((doc) =>
+                                definirFeixe(doc, refsFerramenta, "separar"),
+                              )
+                            }
+                            onDica={setDicaSimbolo}
+                            className="text-base"
+                          />
+                          <BotaoSimbolo
+                            simbolo={<GlifoHaste cima tamanho={32} />}
+                            nome="Haste para cima nas notas selecionadas"
+                            disabled={quantidadeNotasAltura === 0}
+                            onClick={() =>
+                              aplicarFerramenta((doc) =>
+                                definirHaste(doc, refsFerramenta, "up"),
+                              )
+                            }
+                            onDica={setDicaSimbolo}
+                          />
+                          <BotaoSimbolo
+                            simbolo={<GlifoHaste cima={false} tamanho={32} />}
+                            nome="Haste para baixo nas notas selecionadas"
+                            disabled={quantidadeNotasAltura === 0}
+                            onClick={() =>
+                              aplicarFerramenta((doc) =>
+                                definirHaste(doc, refsFerramenta, "down"),
+                              )
+                            }
+                            onDica={setDicaSimbolo}
+                          />
                         </div>
                         {mensagemJuncao && (
                           <p
@@ -5149,7 +6088,7 @@ export function App() {
                         {ferramentaAtiva === "barras" && barrasInfo && (
                         <div>
                           <h3 className="flex items-center gap-2 font-serif text-lg">
-                            <Repeat size={18} aria-hidden /> Barras e ritornelos
+                            <Repeat size={18} aria-hidden /> Barras
                           </h3>
                           <label
                             htmlFor="divisa-barra"
@@ -5193,8 +6132,9 @@ export function App() {
                               ? ` — toca o trecho ${barraAtual.vezes} vezes`
                               : ""}
                           </p>
+                          <LinhaDica dica={dicaSimbolo} />
                           <div
-                            className="mt-2 grid grid-cols-2 gap-2"
+                            className="mt-2 grid grid-cols-4 gap-2"
                             aria-label="Tipo de barra"
                           >
                             {(
@@ -5208,23 +6148,17 @@ export function App() {
                                 "remover",
                               ] as TipoBarra[]
                             ).map((tipo) => (
-                              <button
+                              <BotaoSimbolo
                                 key={tipo}
-                                type="button"
-                                aria-pressed={
+                                simbolo={<GlifoBarra tipo={tipo} />}
+                                nome={ROTULO_BARRA[tipo]}
+                                ativo={
                                   (barraAtual?.tipo ?? "simples") ===
                                   (tipo as string)
                                 }
                                 onClick={() => aplicarBarraEscolhida(tipo)}
-                                className={`rounded-lg px-3 py-2 text-sm font-medium ${
-                                  (barraAtual?.tipo ?? "simples") ===
-                                  (tipo as string)
-                                    ? "bg-[var(--accent)] text-[var(--on-accent)]"
-                                    : "border border-[var(--border)]"
-                                }`}
-                              >
-                                {ROTULO_BARRA[tipo]}
-                              </button>
+                                onDica={setDicaSimbolo}
+                              />
                             ))}
                           </div>
                           <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -5319,6 +6253,9 @@ export function App() {
                               <button
                                 key={numero}
                                 type="button"
+                                aria-label={rotulo}
+                                title={rotulo}
+                                onMouseEnter={() => setDicaSimbolo(rotulo)} onMouseLeave={() => setDicaSimbolo(null)} onFocus={() => setDicaSimbolo(rotulo)} onBlur={() => setDicaSimbolo(null)}
                                 aria-pressed={casaAtual?.numero === numero}
                                 onClick={() => aplicarCasaEscolhida(numero)}
                                 className={`rounded-lg px-3 py-2 text-sm font-medium ${
@@ -5327,21 +6264,101 @@ export function App() {
                                     : "border border-[var(--border)]"
                                 }`}
                               >
-                                {rotulo}
+                                <span aria-hidden>{numero}ª</span>
                               </button>
                             ))}
                             <button
                               type="button"
+                              aria-label="Remover casa de vez (−)"
+                              title="Remover casa (−)" onMouseEnter={() => setDicaSimbolo("Remover casa de vez (−)")} onMouseLeave={() => setDicaSimbolo(null)} onFocus={() => setDicaSimbolo("Remover casa de vez (−)")} onBlur={() => setDicaSimbolo(null)} 
                               disabled={!casaAtual}
                               onClick={() => aplicarCasaEscolhida(null)}
-                              className="rounded-lg border border-[var(--border)] px-3 py-2 text-sm font-medium disabled:opacity-40"
+                              className="rounded-lg border border-[var(--border)] px-3 py-2 text-lg font-medium leading-none disabled:opacity-40"
                             >
-                              Remover casa
+                              <span aria-hidden>−</span>
                             </button>
                           </div>
 
+                          <h4 className="mt-4 text-sm font-semibold">
+                            Saltos e andamento
+                          </h4>
+                          <div className="mt-2 flex flex-wrap gap-2">
+                            {(
+                              [
+                                ["segno", "E047", "Sinal (segno) — selecione a primeira nota do trecho do segno"],
+                                ["coda", "E048", "Coda — selecione a primeira nota da seção CODA"],
+                                ["dc", "D.C.", "Da Capo na nota selecionada"],
+                                ["dc-fine", "D.C. al Fine", "Da Capo al Fine na nota selecionada"],
+                                ["dc-coda", "D.C. al Coda", "Da Capo al Coda na nota selecionada"],
+                                ["dc-segno-coda", "D.C. al Segno e poi la Coda", "Da Capo al Segno e poi la Coda na nota selecionada"],
+                                ["ds", "D.S.", "Dal Segno na nota selecionada"],
+                                ["ds-fine", "D.S. al Fine", "Dal Segno al Fine na nota selecionada"],
+                                ["ds-coda", "D.S. al Coda", "Dal Segno al Coda na nota selecionada"],
+                                ["fine", "Fine", "Fine — selecione uma nota do compasso onde a peça encerra na volta"],
+                                ["to-coda", "To Coda", "To Coda — selecione a primeira nota depois do sinal To Coda"],
+                              ] as [SaltoFerramenta, string, string][]
+                            ).map(([salto, simbolo, nome]) => (
+                              <BotaoSimbolo
+                                key={salto}
+                                simbolo={
+                                  simbolo.startsWith("E0") ? (
+                                    <Glifo codigo={simbolo} tamanho={30} />
+                                  ) : (
+                                    simbolo
+                                  )
+                                }
+                                nome={`${nome} (de novo no mesmo compasso apaga; em outro compasso move)`}
+                                ativo={info?.saltos.some(
+                                  (saltoInfo: SaltoInfo) =>
+                                    saltoInfo.tipo === salto &&
+                                    selecao !== null &&
+                                    saltoInfo.compasso === selecao.compasso,
+                                )}
+                                disabled={!selecao}
+                                onClick={() => saltoNaSelecao(salto)}
+                                onDica={setDicaSimbolo}
+                                className="px-3 font-serif text-base font-bold italic"
+                              />
+                            ))}
+                            <BotaoSimbolo
+                              simbolo={<Glifo codigo="E500" tamanho={28} />}
+                              nome="Repetição de compasso inteiro (%) neste compasso — repete o anterior (de novo apaga)"
+                              disabled={!selecao}
+                              onClick={() =>
+                                selecao &&
+                                aplicarFerramenta((doc) =>
+                                  alternarRepeticaoCompasso(doc, selecao),
+                                )
+                              }
+                              onDica={setDicaSimbolo}
+                              className="px-3"
+                            />
+                            {(
+                              [
+                                "rit.",
+                                "accel.",
+                                "a tempo",
+                                "Tempo Iº",
+                                "poco a poco",
+                                "più mosso",
+                                "meno mosso",
+                              ] as string[]
+                            ).map((textoDirecao) => (
+                              <BotaoSimbolo
+                                key={textoDirecao}
+                                simbolo={textoDirecao}
+                                nome={`Texto de andamento “${textoDirecao}” na nota selecionada (de novo apaga)`}
+                                disabled={!selecao}
+                                onClick={() => textoNaSelecao(textoDirecao)}
+                                onDica={setDicaSimbolo}
+                                className="px-3 font-serif text-base italic"
+                              />
+                            ))}
+                          </div>
+
                           {(barrasInfo.barras.length > 0 ||
-                            barrasInfo.casas.length > 0) && (
+                            barrasInfo.casas.length > 0 ||
+                            (info?.saltos.length ?? 0) > 0) && (
                             <div className="mt-4">
                               <h4 className="text-sm font-semibold">
                                 Na partitura agora
@@ -5368,6 +6385,25 @@ export function App() {
                                     </button>
                                   </li>
                                 ))}
+                                {(info?.saltos ?? [])
+                                  .filter(
+                                    (saltoInfo, indice, todos) =>
+                                      todos.findIndex(
+                                        (outro) =>
+                                          outro.tipo === saltoInfo.tipo &&
+                                          outro.compasso ===
+                                            saltoInfo.compasso,
+                                      ) === indice,
+                                  )
+                                  .map((saltoInfo) => (
+                                    <li
+                                      key={`s-${saltoInfo.tipo}-${saltoInfo.compasso}`}
+                                      className="text-sm"
+                                    >
+                                      {ROTULO_SALTO[saltoInfo.tipo]} no
+                                      compasso {saltoInfo.compasso + 1}
+                                    </li>
+                                  ))}
                                 {barrasInfo.casas.map((c) => (
                                   <li key={`c-${c.compasso}`}>
                                     <button
@@ -5392,19 +6428,157 @@ export function App() {
                           {metaHinario && (
                             <button
                               type="button"
+                              aria-label="Restaurar barras do Hinário 5 nesta cópia"
+                              title="Restaurar barras do Hinário 5 nesta cópia"
                               disabled={restaurarBarras.isPending}
                               onClick={() =>
                                 restaurarBarras.mutate(metaHinario.numero)
                               }
-                              className="mt-4 w-full rounded-lg border border-[var(--accent)] px-3 py-2 text-sm font-medium text-[var(--accent-strong)] disabled:opacity-40"
+                              className="mt-4 w-full rounded-lg border border-[var(--accent)] px-3 py-2 text-lg font-medium leading-none text-[var(--accent-strong)] disabled:opacity-40"
                             >
-                              {restaurarBarras.isPending
-                                ? "Copiando as barras da biblioteca…"
-                                : "Restaurar barras do Hinário 5 nesta cópia"}
+                              <span aria-hidden>
+                                {restaurarBarras.isPending ? "…" : "↺"}
+                              </span>
                             </button>
                           )}
 
 
+                        <p className="mt-3 text-sm font-medium">
+                          Compassos, fórmula e andamento
+                        </p>
+                        <div className="mt-1 flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            disabled={!selecao}
+                            onClick={() =>
+                              selecao &&
+                              info?.formula &&
+                              aplicarFerramenta((doc) =>
+                                adicionarCompasso(
+                                  doc,
+                                  selecao.compasso,
+                                  info.formula!,
+                                ),
+                              )
+                            }
+                            aria-label="Adicionar compasso depois (+)" title="Adicionar compasso depois (+)" onMouseEnter={() => setDicaSimbolo("Adicionar compasso depois (+)")} onMouseLeave={() => setDicaSimbolo(null)} onFocus={() => setDicaSimbolo("Adicionar compasso depois (+)")} onBlur={() => setDicaSimbolo(null)} className="rounded-lg border border-[var(--border)] px-3 py-2 text-sm disabled:opacity-40"
+                          >
+                            <span aria-hidden className="text-xl leading-none">+</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!selecao}
+                            onClick={() =>
+                              selecao &&
+                              aplicarFerramenta((doc) =>
+                                duplicarCompasso(doc, selecao.compasso),
+                              )
+                            }
+                            aria-label="Duplicar compasso (*)" title="Duplicar compasso (*)" onMouseEnter={() => setDicaSimbolo("Duplicar compasso (*)")} onMouseLeave={() => setDicaSimbolo(null)} onFocus={() => setDicaSimbolo("Duplicar compasso (*)")} onBlur={() => setDicaSimbolo(null)} className="rounded-lg border border-[var(--border)] px-3 py-2 text-sm disabled:opacity-40"
+                          >
+                            <span aria-hidden className="text-xl leading-none">*</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!selecao}
+                            onClick={() =>
+                              selecao &&
+                              aplicarFerramenta((doc) =>
+                                apagarCompasso(doc, selecao.compasso),
+                              )
+                            }
+                            aria-label="Apagar compasso (−)" title="Apagar compasso (−)" onMouseEnter={() => setDicaSimbolo("Apagar compasso (−)")} onMouseLeave={() => setDicaSimbolo(null)} onFocus={() => setDicaSimbolo("Apagar compasso (−)")} onBlur={() => setDicaSimbolo(null)} className="rounded-lg border border-[var(--border)] px-3 py-2 text-sm disabled:opacity-40"
+                          >
+                            <span aria-hidden className="text-xl leading-none">−</span>
+                          </button>
+                        </div>
+                        <div className="mt-2 grid grid-cols-2 gap-2">
+                          <div>
+                            <label
+                              htmlFor="formula-nova"
+                              className="text-xs text-[var(--dim)]"
+                            >
+                              Fórmula
+                            </label>
+                            <div className="mt-0.5 flex gap-1.5">
+                              <select
+                                id="formula-nova"
+                                value={formulaNova}
+                                onChange={(e) => setFormulaNova(e.target.value)}
+                                className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-2 text-sm"
+                              >
+                                {[
+                                  "4/4",
+                                  "3/4",
+                                  "2/4",
+                                  "6/8",
+                                  "9/8",
+                                  "12/8",
+                                  "2/2",
+                                  "6/4",
+                                  "3/2",
+                                  "5/4",
+                                ].map((f) => (
+                                  <option key={f} value={f}>
+                                    {f}
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const [n = 4, d = 4] = formulaNova
+                                    .split("/")
+                                    .map(Number);
+                                  aplicarFerramenta((doc) =>
+                                    definirFormula(doc, n, d),
+                                  );
+                                }}
+                                aria-label="Aplicar fórmula de compasso" title="Aplicar fórmula" onMouseEnter={() => setDicaSimbolo("Aplicar fórmula")} onMouseLeave={() => setDicaSimbolo(null)} onFocus={() => setDicaSimbolo("Aplicar fórmula")} onBlur={() => setDicaSimbolo(null)} className="rounded-lg border border-[var(--border)] px-2.5 py-2 text-sm"
+                              >
+                                <span aria-hidden>✓</span>
+                              </button>
+                            </div>
+                          </div>
+                          <div>
+                            <label
+                              htmlFor="andamento-novo"
+                              className="text-xs text-[var(--dim)]"
+                            >
+                              Andamento ♩ = bpm
+                            </label>
+                            <div className="mt-0.5 flex gap-1.5">
+                              <input
+                                id="andamento-novo"
+                                type="number"
+                                value={andamentoNovo}
+                                onChange={(e) =>
+                                  setAndamentoNovo(Number(e.target.value))
+                                }
+                                className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-2 text-sm"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  aplicarFerramenta((doc) =>
+                                    definirAndamento(
+                                      doc,
+                                      Math.min(
+                                        240,
+                                        Math.max(30, andamentoNovo || 84),
+                                      ),
+                                    ),
+                                  )
+                                }
+                                aria-label="Aplicar andamento"
+                                title="Aplicar andamento"
+                                className="rounded-lg border border-[var(--border)] px-2.5 py-2 text-sm"
+                              >
+                                <span aria-hidden>✓</span>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
                           {mensagemBarras && (
                             <p
                               role={
@@ -5423,10 +6597,10 @@ export function App() {
                           )}
                         </div>
                         )}
-                        {ferramentaAtiva === "tonalidade" && (
+                        {ferramentaAtiva === "dinamicas" && (
                       <div>
                         <h3 className="font-serif text-base font-bold">
-                          Tonalidade e dinâmicas
+                          Dinâmicas
                         </h3>
                         {mensagemFerramenta && (
                           <p
@@ -5440,40 +6614,61 @@ export function App() {
                             {mensagemFerramenta.texto}
                           </p>
                         )}
-                        <label
-                          htmlFor="armadura"
-                          className="mt-3 block text-sm font-medium"
-                        >
-                          Armadura de clave
-                        </label>
-                        <select
-                          id="armadura"
-                          value={info.fifths}
-                          onChange={(e) =>
-                            aplicarEdicao((doc) =>
-                              editarArmadura(doc, Number(e.target.value)),
-                            )
-                          }
-                          className="mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2"
-                        >
-                          {[-7, -6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7].map(
-                            (f) => (
-                              <option key={f} value={f}>
-                                {nomeTonalidade(f)}
-                              </option>
-                            ),
-                          )}
-                        </select>
-
+                        <LinhaDica dica={dicaSimbolo} />
+                        <div className="mt-1 flex flex-wrap gap-1.5">
+                          {DINAMICAS.map((d) => (
+                            <BotaoSimbolo
+                              key={d}
+                              simbolo={<GlifoDinamica valor={d} tamanho={26} />}
+                              nome={`Dinâmica ${d} na nota selecionada (+)`}
+                              disabled={!selecao}
+                              ativo={novaDinamica === d}
+                              onClick={() => {
+                                setNovaDinamica(d);
+                                if (selecao) {
+                                  aplicarEdicao((doc) =>
+                                    adicionarDinamica(doc, selecao, d),
+                                  );
+                                  setUltimoAtalho(
+                                    `Dinâmica ${d} no compasso ${selecao.compasso + 1}, abaixo da última pauta. Ctrl+Z desfaz.`,
+                                  );
+                                }
+                              }}
+                              onDica={setDicaSimbolo}
+                              className="px-2.5"
+                            />
+                          ))}
+                        </div>
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {(
+                            [
+                              "cresc.",
+                              "dim.",
+                              "poco a poco",
+                              "dolce",
+                              "cantabile",
+                              "espress.",
+                              "legato",
+                              "marcato",
+                            ] as string[]
+                          ).map((textoDirecao) => (
+                            <BotaoSimbolo
+                              key={textoDirecao}
+                              simbolo={textoDirecao}
+                              nome={`Texto “${textoDirecao}” na nota selecionada (de novo apaga)`}
+                              disabled={!selecao}
+                              onClick={() =>
+                                textoNaSelecao(textoDirecao, "below")
+                              }
+                              onDica={setDicaSimbolo}
+                              className="px-2.5 font-serif text-base italic"
+                            />
+                          ))}
+                        </div>
                         <p className="mt-4 text-sm font-medium">
                           Dinâmicas da partitura ({info.dinamicas.length})
                         </p>
-                        {info.dinamicas.length === 0 ? (
-                          <p className="mt-1 text-sm text-[var(--dim)]">
-                            Nenhuma dinâmica reconhecida. Adicione abaixo, na
-                            nota selecionada.
-                          </p>
-                        ) : (
+                        {info.dinamicas.length === 0 ? null : (
                           <ul className="mt-1 max-h-56 divide-y divide-[var(--border)] overflow-y-auto">
                             {info.dinamicas.map((din, i) => (
                               <li
@@ -5515,51 +6710,15 @@ export function App() {
                                       excluirDinamica(doc, din),
                                     )
                                   }
-                                  className="rounded-lg border border-[var(--border)] px-2 py-1.5"
+                                  title="Apagar (−)"
+                                  className="rounded-lg border border-[var(--border)] px-2.5 py-1.5 text-lg leading-none"
                                 >
-                                  <Trash2 size={15} aria-hidden />
+                                  <span aria-hidden>−</span>
                                 </button>
                               </li>
                             ))}
                           </ul>
                         )}
-
-                        <div className="mt-3 flex flex-wrap items-end gap-2">
-                          <div>
-                            <label
-                              htmlFor="nova-dinamica"
-                              className="block text-sm font-medium"
-                            >
-                              Nova dinâmica
-                            </label>
-                            <select
-                              id="nova-dinamica"
-                              value={novaDinamica}
-                              onChange={(e) => setNovaDinamica(e.target.value)}
-                              className="mt-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 font-serif italic"
-                            >
-                              {DINAMICAS.map((d) => (
-                                <option key={d} value={d}>
-                                  {d}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={!selecao}
-                            onClick={() =>
-                              selecao &&
-                              aplicarEdicao((doc) =>
-                                adicionarDinamica(doc, selecao, novaDinamica),
-                              )
-                            }
-                            className="inline-flex items-center gap-1 rounded-lg border border-[var(--accent)] px-3 py-2 font-medium text-[var(--accent-strong)] disabled:opacity-40"
-                          >
-                            <Plus size={16} aria-hidden /> Adicionar na nota
-                            selecionada
-                          </button>
-                        </div>
 
                         <p className="mt-4 text-sm font-medium">
                           Regulador entre as notas selecionadas
@@ -5570,32 +6729,25 @@ export function App() {
                           className="mt-1 text-xs text-[var(--dim)]"
                         >
                           {selecoes.length >= 2
-                            ? `${selecoes.length} notas selecionadas — o regulador estica da primeira à última, entre a pauta da clave de sol e a da clave de dó.`
-                            : "Shift+clique nas notas (pelo menos 2): o regulador estica da primeira à última, entre a pauta da clave de sol e a da clave de dó."}
+                            ? `${selecoes.length} notas selecionadas`
+                            : "Shift+clique em 2+ notas"}
                         </p>
+                        <LinhaDica dica={dicaSimbolo} />
                         <div className="mt-2 grid grid-cols-2 gap-2">
-                          <button
-                            type="button"
+                          <BotaoSimbolo
+                            simbolo={<GlifoRegulador tipo="crescendo" tamanho={28} />}
+                            nome="Crescendo (<) — ponta na primeira nota, abertura na última"
                             disabled={selecoes.length < 2}
                             onClick={() => reguladorSelecionadas("crescendo")}
-                            aria-label="Criar regulador crescendo (<) entre as notas selecionadas"
-                            title="Crescendo: ponta na primeira nota, abertura na última (tecla <)"
-                            className="rounded-xl border border-[var(--accent)] px-3 py-2.5 font-medium text-[var(--accent-strong)] disabled:opacity-40"
-                          >
-                            <span aria-hidden className="font-serif text-lg leading-none">&lt;</span>{" "}
-                            Crescendo
-                          </button>
-                          <button
-                            type="button"
+                            onDica={setDicaSimbolo}
+                          />
+                          <BotaoSimbolo
+                            simbolo={<GlifoRegulador tipo="diminuendo" tamanho={28} />}
+                            nome="Diminuendo (>) — abertura na primeira nota, ponta na última"
                             disabled={selecoes.length < 2}
                             onClick={() => reguladorSelecionadas("diminuendo")}
-                            aria-label="Criar regulador diminuendo (>) entre as notas selecionadas"
-                            title="Diminuendo: abertura na primeira nota, ponta na última (tecla >)"
-                            className="rounded-xl border border-[var(--accent)] px-3 py-2.5 font-medium text-[var(--accent-strong)] disabled:opacity-40"
-                          >
-                            <span aria-hidden className="font-serif text-lg leading-none">&gt;</span>{" "}
-                            Diminuendo
-                          </button>
+                            onDica={setDicaSimbolo}
+                          />
                         </div>
                         {info.reguladores.length > 0 && (
                           <>
@@ -5639,9 +6791,10 @@ export function App() {
                                         excluirRegulador(doc, reg),
                                       )
                                     }
-                                    className="rounded-lg border border-[var(--border)] px-2 py-1.5"
+                                    title="Apagar regulador (−)"
+                                    className="rounded-lg border border-[var(--border)] px-2.5 py-1.5 text-lg leading-none"
                                   >
-                                    <Trash2 size={15} aria-hidden />
+                                    <span aria-hidden>−</span>
                                   </button>
                                 </li>
                               ))}
@@ -5667,17 +6820,24 @@ export function App() {
                               {selecoes.length > 1 ? ` · ${selecoes.length} selecionadas` : ""}
                             </span>
                           </span>
+                          <label
+                            htmlFor="tipo-selecionada"
+                            className="shrink-0 text-xs font-medium text-[var(--dim)]"
+                          >
+                            Tipo
+                          </label>
                           <select
+                            id="tipo-selecionada"
                             aria-label="Tipo da figura selecionada: som ou silêncio"
                             title="Figura de som ou de silêncio (tecla R alterna)"
                             value={notaSelecionada.pausa ? "silencio" : "som"}
                             onChange={(e) =>
                               definirTipoAtual(e.target.value === "silencio")
                             }
-                            className="w-28 shrink-0 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-1.5 py-1.5 text-sm"
+                            className="w-24 shrink-0 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-1.5 py-1.5 text-sm"
                           >
-                            <option value="som">SOM (nota)</option>
-                            <option value="silencio">SILÊNCIO</option>
+                            <option value="som">Som</option>
+                            <option value="silencio">Silêncio</option>
                           </select>
                           <button type="button" aria-label="Ouvir nota selecionada" title="Ouvir nota (Enter)" onClick={ouvirNota} className="rounded-lg border border-[var(--border)] p-1.5">
                             <Volume2 size={16} aria-hidden />
@@ -5696,7 +6856,7 @@ export function App() {
                         onPointerDown={ponteiroNaFolha}
                         onPointerMove={moverPonteiroNaFolha}
                         onPointerUp={soltarPonteiroNaFolha}
-                        onPointerCancel={soltarPonteiroNaFolha}
+                        onPointerCancel={cancelarPonteiroNaFolha}
                         className="overflow-x-auto rounded-[var(--radius)]"
                         style={{ touchAction: "pan-y" }}
                       >
@@ -5709,7 +6869,7 @@ export function App() {
                             aria-label={
                               modoPartitura === "tocar"
                                 ? "Partitura no modo Tocar. Toque num compasso para pular a reprodução para ele. O marcador azul-esverdeado mostra a nota que o player está tocando. Pinça ou botões de zoom ampliam a folha."
-                                : "Partitura no modo Editar, sem player. Toque numa nota para selecionar, Shift+clique marca várias notas (a seleção fica ao abrir as ferramentas; Esc ou clique fora da partitura limpa), ou toque direto num sinal — arcada, fermata, ligadura, arco, acidente, ponto, dinâmica, regulador. Arcada clicada de novo vira para cima ou para baixo; Delete apaga só o sinal selecionado. Pinça ou botões de zoom ampliam a folha."
+                                : "Partitura no modo Editar, sem player. Toque numa nota para selecionar, Shift+clique marca várias notas (a seleção fica ao abrir as ferramentas; Esc ou clique fora da partitura limpa), ou toque direto num sinal — arcada, fermata, ligadura, arco, acidente, ponto, dinâmica, regulador. Com a nota selecionada, clicar noutra linha ou espaço do compasso move a nota para aquela altura, e arrastar a nota na vertical também move, salvando ao soltar. Arcada clicada de novo vira para cima ou para baixo; Delete apaga só o sinal selecionado. Pinça ou botões de zoom ampliam a folha."
                             }
                           >
                             {desenho?.paginas.map((paginaSvg, i) => (
@@ -5737,6 +6897,18 @@ export function App() {
                         <p className="mt-2 text-sm">
                           Clique direto indisponível nesta partitura — use Anterior/Próxima.
                         </p>
+                      )}
+                      {previaArrasto && previaArrasto.texto && (
+                        <div
+                          aria-hidden
+                          className="pointer-events-none fixed z-50 -translate-y-1/2 rounded-full bg-[var(--accent)] px-2.5 py-1 font-serif text-sm font-semibold text-[var(--on-accent)] shadow-lg"
+                          style={{
+                            left: previaArrasto.x + 18,
+                            top: previaArrasto.y,
+                          }}
+                        >
+                          {previaArrasto.texto}
+                        </div>
                       )}
                     </div>
 
@@ -6088,7 +7260,11 @@ export function App() {
         info && (
           <div
             role="region"
-            aria-label={`Sinal selecionado: ${ROTULO_SINAL[sinalSelecionado.tipo]}`}
+            aria-label={`Sinal selecionado: ${
+              sinalSelecionado.tipo === "salto" && sinalSelecionado.salto
+                ? ROTULO_SALTO[sinalSelecionado.salto]
+                : ROTULO_SINAL[sinalSelecionado.tipo]
+            }`}
             className={`fixed inset-x-0 bottom-safe-offset-20 z-30 px-3 transition-[left] duration-200 lg:bottom-5 lg:px-6 ${
               menuRecolhido ? "lg:left-20" : "lg:left-64"
             }`}
@@ -6097,7 +7273,10 @@ export function App() {
               <div className="flex flex-wrap items-center gap-2">
                 <p className="min-w-0 flex-1 text-sm">
                   <strong className="font-serif text-base">
-                    {ROTULO_SINAL[sinalSelecionado.tipo]}
+                    {sinalSelecionado.tipo === "salto" &&
+                    sinalSelecionado.salto
+                      ? ROTULO_SALTO[sinalSelecionado.salto]
+                      : ROTULO_SINAL[sinalSelecionado.tipo]}
                     {sinalSelecionado.dinamica
                       ? ` ${sinalSelecionado.dinamica.valor}`
                       : ""}
@@ -6127,23 +7306,119 @@ export function App() {
                   sinalSelecionado.tipo === "arcada-cima") && (
                   <button
                     type="button"
+                    aria-label={
+                      sinalSelecionado.tipo === "arcada-baixo"
+                        ? "Virar arcada para cima ∨"
+                        : "Virar arcada para baixo ⊓"
+                    }
+                    title={
+                      sinalSelecionado.tipo === "arcada-baixo"
+                        ? "Virar arcada para cima ∨"
+                        : "Virar arcada para baixo ⊓"
+                    }
                     onClick={() => virarArcadaSelecionada(sinalSelecionado)}
                     className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2.5 font-semibold text-[var(--on-accent)] shadow"
                   >
-                    {sinalSelecionado.tipo === "arcada-baixo"
-                      ? "∨ Virar para cima"
-                      : "⊓ Virar para baixo"}
+                    <span aria-hidden className="text-xl leading-none">
+                      {sinalSelecionado.tipo === "arcada-baixo" ? "∨" : "⊓"}
+                    </span>
                   </button>
                 )}
+                {(
+                  [
+                    "arcada-baixo",
+                    "arcada-cima",
+                    "acento",
+                    "marcato",
+                    "staccato",
+                    "staccatissimo",
+                    "tenuto",
+                    "ornamento",
+                  ] as TipoSinalDesenho[]
+                ).includes(sinalSelecionado.tipo) &&
+                  (
+                    [
+                      ["arcada-baixo", "⊓", "arcada para baixo ⊓"],
+                      ["arcada-cima", "∨", "arcada para cima ∨"],
+                      ["acento", ">", "acento >"],
+                      ["marcato", "∧", "marcato ∧"],
+                    ] as [SinalFerramenta, string, string][]
+                  )
+                    .filter(
+                      ([para]) =>
+                        SINAL_FERRAMENTA[sinalSelecionado.tipo] !== para &&
+                        // virar a arcada já tem botão próprio acima
+                        !(
+                          (sinalSelecionado.tipo === "arcada-baixo" ||
+                            sinalSelecionado.tipo === "arcada-cima") &&
+                          (para === "arcada-baixo" || para === "arcada-cima")
+                        ),
+                    )
+                    .map(([para, simbolo, nome]) => (
+                      <button
+                        key={para}
+                        type="button"
+                        aria-label={`Trocar este sinal para ${nome}${
+                          selecoes.length > 1
+                            ? ` nas ${selecoes.length} notas selecionadas`
+                            : ""
+                        }`}
+                        title={`Trocar para ${nome}${
+                          selecoes.length > 1
+                            ? ` nas ${selecoes.length} notas selecionadas`
+                            : ""
+                        }`}
+                        onClick={() => converterSinalSelecionado(para)}
+                        className="inline-flex items-center gap-2 rounded-xl border border-[var(--border)] px-4 py-2.5 font-semibold"
+                      >
+                        <span aria-hidden className="text-xl leading-none">
+                          {simbolo}
+                        </span>
+                      </button>
+                    ))}
+                {sinalSelecionado.lado &&
+                  (
+                    ["acento", "marcato", "tenuto", "staccatissimo"] as TipoSinalDesenho[]
+                  ).includes(sinalSelecionado.tipo) && (
+                    <button
+                      type="button"
+                      aria-label={
+                        sinalSelecionado.lado === "above"
+                          ? "Mudar este sinal para embaixo da nota"
+                          : "Mudar este sinal para em cima da nota"
+                      }
+                      title={
+                        sinalSelecionado.lado === "above"
+                          ? "Sinal embaixo da nota"
+                          : "Sinal em cima da nota"
+                      }
+                      onClick={alternarLadoSinalSelecionado}
+                      className="inline-flex items-center rounded-xl border border-[var(--border)] px-3 py-2.5 font-medium"
+                    >
+                      <span aria-hidden className="text-base leading-none">
+                        {sinalSelecionado.lado === "above" ? "↓" : "↑"}
+                      </span>
+                    </button>
+                  )}
                 {sinalSelecionado.regulador && (
                   <button
                     type="button"
+                    aria-label={
+                      sinalSelecionado.regulador.tipo === "crescendo"
+                        ? "Virar regulador para diminuendo >"
+                        : "Virar regulador para crescendo <"
+                    }
+                    title={
+                      sinalSelecionado.regulador.tipo === "crescendo"
+                        ? "Virar para diminuendo >"
+                        : "Virar para crescendo <"
+                    }
                     onClick={inverterReguladorSelecionado}
                     className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2.5 font-semibold text-[var(--on-accent)] shadow"
                   >
-                    {sinalSelecionado.regulador.tipo === "crescendo"
-                      ? "> Virar para diminuendo"
-                      : "< Virar para crescendo"}
+                    <span aria-hidden className="font-serif text-xl leading-none">
+                      {sinalSelecionado.regulador.tipo === "crescendo" ? ">" : "<"}
+                    </span>
                   </button>
                 )}
                 {sinalSelecionado.dinamica && (
@@ -6179,29 +7454,32 @@ export function App() {
                   <>
                     <button
                       type="button"
+                      aria-label="Mover o sinal para a nota anterior da mesma voz"
                       onClick={() => moverSinalSelecionado(-1)}
-                      title="Mover o sinal para a nota anterior da mesma voz"
-                      className="inline-flex items-center gap-1 rounded-xl border border-[var(--border)] px-3 py-2.5 font-medium"
+                      title="Mover sinal para a nota anterior"
+                      className="inline-flex items-center rounded-xl border border-[var(--border)] px-3 py-2.5 font-medium"
                     >
-                      <ChevronLeft size={16} aria-hidden /> Nota anterior
+                      <ChevronLeft size={18} aria-hidden />
                     </button>
                     <button
                       type="button"
+                      aria-label="Mover o sinal para a nota seguinte da mesma voz"
                       onClick={() => moverSinalSelecionado(1)}
-                      title="Mover o sinal para a nota seguinte da mesma voz"
-                      className="inline-flex items-center gap-1 rounded-xl border border-[var(--border)] px-3 py-2.5 font-medium"
+                      title="Mover sinal para a nota seguinte"
+                      className="inline-flex items-center rounded-xl border border-[var(--border)] px-3 py-2.5 font-medium"
                     >
-                      Nota seguinte <ChevronRight size={16} aria-hidden />
+                      <ChevronRight size={18} aria-hidden />
                     </button>
                   </>
                 )}
                 <button
                   type="button"
+                  aria-label="Apagar só este sinal; a nota fica (Delete)"
                   onClick={apagarSinalSelecionado}
-                  title="Apaga só este sinal; a nota fica (Delete)"
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--erro)] px-3 py-2.5 font-medium text-[var(--erro)]"
+                  title="Apagar sinal − (Delete)"
+                  className="inline-flex items-center rounded-xl border border-[var(--erro)] px-4 py-2.5 text-xl font-bold leading-none text-[var(--erro)]"
                 >
-                  <Trash2 size={16} aria-hidden /> Apagar sinal (Del)
+                  <span aria-hidden>−</span>
                 </button>
               </div>
             </div>

@@ -3,7 +3,7 @@
 Documento canônico do que foi construído e decidido no app **Transcrição de
 Partitura** e na **base de partituras** que ele usa, para reutilizar nos
 próximos projetos (Guia de Hinos, cifras para violão, acordes para teclado,
-livro Guia Musical, planilha). Atualizado em 2026-12-18.
+livro Guia Musical, planilha). Atualizado em 2026-12-18 (rodadas da tarde).
 
 > **Regra de ouro de privacidade/direitos:** este documento e o repositório
 > público contêm só **código e conhecimento**. A biblioteca das 486 peças
@@ -141,20 +141,82 @@ explicação nas telas**; cara de aplicação usável. O transcritor é a
   valor e funções de altura — **semitom, grau da escala, oitava, acidentes**
   — valem para todas as notas selecionadas de uma vez, numa edição só.
   Pausas na seleção são ignoradas nas funções de altura sem quebrar a seleção.
-- **Combo SOM/SILÊNCIO** no painel da figura (onde dizia "PAUSA"): troca o
-  tipo mantendo valor e posição; nota nasce na altura da vizinha ou no Dó da
-  pauta, já selecionada. Não há botão separado "transformar em nota Dó".
-  A parte antiga de intervalos por número foi removida.
+- **Label "Tipo" + combo Som/Silêncio** no painel da figura, na barra fixa
+  da seleção e no bloco Inserir (ao lado de Nota/Oitava): troca o tipo
+  mantendo valor e posição; nota nasce na altura da vizinha ou no Dó da
+  pauta, já selecionada. Não há botão separado "transformar em nota Dó"
+  nem label "Pausa". A parte antiga de intervalos por número foi removida.
+- **Apagar nota preenche com silêncio:** Delete/− troca a nota por figura
+  de silêncio do mesmo valor, na mesma posição — compasso sempre fechando
+  na fórmula, sem buraco. Apagar pausa mantém o silêncio (remover abriria
+  buraco); altura de acorde sai do acorde; apojatura sai de vez sem contar
+  tempo.
 - **Valor reorganiza o compasso sozinho:** figura menor subdivide preenchendo
   (1 tempo → 2 de meio tempo, com feixe); figura maior ocupa silêncios
   seguintes ou empurra o restante sem perder nota; figura de 4 tempos ganha
   um compasso inteiro só para ela. Compasso sempre fecha na fórmula.
-- **Hairpins `<` (crescendo) e `>` (diminuendo)** no bloco de dinâmicas: com
+- **Hairpins `<` (crescendo) e `>` (diminuendo)** no bloco Dinâmicas: com
   notas selecionadas, o regulador estica da primeira à última (abertura maior
   na primeira e ponta na última no `>`; inverso no `<`), desenhado **abaixo
-  do último objeto, na frente da dinâmica se houver** (referência: Estudo de
-  corda sol), clicável, invertível, apagável com Del, exportado como wedge
-  no MusicXML.
+  do último objeto do sistema** — abaixo da última pauta e de nota grave,
+  haste, feixe, arco ou ligadura que desça mais —, nunca em cima das notas
+  (referência: Estudo Cordas SOL e UFMA Unidade 1B,
+  https://musica.ufma.br/bordini/ext/unidades/unidade_01b.html). Dinâmica e
+  regulador moram na **mesma faixa abaixo**: o regulador começa **na frente
+  da dinâmica de abertura** (depois do glifo dela: `ff >———`), termina
+  **antes da dinâmica de fechamento** (`<——— f`) e abre vão em volta de
+  dinâmica no meio do trecho; dinâmica acima da pauta (ex.: vocal) não
+  desce, e dinâmica repetida em cada pauta não se desenha empilhada.
+  Regulador/dinâmica novos são gravados na última parte com
+  `placement="below"`; o já gravado só muda de desenho, não de MusicXML.
+  Clicável, invertível, apagável com Del, exportado como wedge no MusicXML;
+  atravessa quebra de sistema com segmento em cada um, e se a faixa
+  invadisse o sistema seguinte, os de baixo descem — nunca cortado nem
+  sobre o próximo sistema (tela e PDF).
+- **Toolbox em 7 blocos, cada um com atalho próprio no menu lateral:**
+  **Notas, Acidentes, Arcadas, Ligaduras, Articulações e ornamentos,
+  Dinâmicas e Barras** — botões **só com símbolo + tooltip** (nome e atalho
+  no hover, foco e tocar-e-segurar; segurar só mostra a dica, não aplica).
+  **Todos os glifos são os da própria folha** (fonte Bravura do Verovio,
+  caminhos extraídos do SVG que ele gera — `glifos-bravura.ts` +
+  `glifos.tsx`): figura de som/silêncio, acorde (haste com 2 cabeças),
+  acidentes, claves, arcadas, articulações, ornamentos, dinâmicas e
+  reguladores do botão batem com o desenho na partitura; nada de desenho
+  à mão nem símbolo Unicode de fonte do sistema. Lógica dos botões:
+  adicionar `+` (depois) e `←+` (antes), duplicar `*`, apagar `−`, figuras
+  desenhadas em vez do nome escrito, sem "substituir adicionado".
+- **Sinais da varredura do curso de teoria da UFMA (unidades 1A/1B)**
+  entraram nos blocos certos: acidentes dobrados 𝄫/𝄪, de cortesia e
+  enarmônico, clave e linha 8va/8vb; dedilhado 0–4 e técnica de cordas
+  (pizz., arco, sul pont., surdina, col legno, div., unis.); glissando;
+  fermata invertida, staccatissimo, acento, tenuto, marcato, cesura;
+  trinado, mordente/grupeto (e invertidos), arpejo, tremolo, apojatura;
+  dinâmicas sfz/fp/sf/sfp/rfz/fz, cresc./dim. e termos de expressão;
+  segno/coda/D.C./D.S./Fine/To Coda, repetição de compasso `%`, termos de
+  andamento, feixe e direção da haste. Fora por ora: repetição de tempo
+  com barras inclinadas, tremolo medido entre duas notas, claves
+  transpositoras e chaves/colchetes de sistema (estrutura da partitura,
+  não sinal de nota).
+- **Ponto de aumento é modificador, não figura:** fora da fileira de
+  valores e **fora das Arcadas**, com botão próprio em Notas mostrando a
+  figura com o ponto (sem ponto → 1 → 2). **Staccato fica acima da
+  figura**, nunca confundir com o ponto de aumento ao lado da cabeça.
+- **Apojatura curta × real** (material de ornamentos do Kauan): curta =
+  colcheia pequena **com corte** na haste; real/longa = semínima pequena
+  **sem corte**, roubando valor da nota real; as duas ligadas a ela.
+- **Barra final só no último compasso:** a final automática (linha fina +
+  grossa) migra ao adicionar/duplicar/apagar compasso no fim. No **painel
+  Barras** (referência UFMA Unidade 1B, item 04) ele marca **final** ou
+  **transicional (dupla)** onde quiser — final/transicional manuais no
+  meio não são removidos pela migração, e ritornelo/casa ficam onde estão.
+  Tipos: simples, dupla/transicional, final, ritornelo inicial |:, final
+  :|, inicial+final :|: concatenados e remover; casas prima/seconda volta
+  à parte. Salva/exporta como `barline` do MusicXML.
+- **Mover nota pela folha:** com a nota selecionada, clicar noutra
+  linha/espaço dentro do compasso move para aquela altura, e **arrastar na
+  vertical** também move, com prévia encaixada + nome da altura, salvando
+  ao soltar (multisseleção vai junto mantendo intervalos; arrasto só na
+  cabeça da nota já selecionada, sem brigar com clique, pinça e rolagem).
 - **Criar partitura do zero:** em branco configurável (pautas/vozes, armadura,
   fórmula, andamento), nasce com figuras de silêncio preenchendo o compasso;
   inserir notas/pausas/acordes por clique e teclado; salvar, reabrir, tocar.
@@ -162,6 +224,43 @@ explicação nas telas**; cara de aplicação usável. O transcritor é a
   folha (nunca some pra cima da viewport).
 - Atalhos: setas = altura, +/− = grau da escala, Shift+setas = oitava,
   Del = apagar, Esc = limpar seleção, Ctrl+Z = desfazer.
+
+### 3.1 Importação: arcadas e saltos (caso Marcha Imperial, 18/12/2026)
+
+Parte de violino com arcada, acento e salto é o teste de verdade da
+importação — importar tem que vir certo, não é conserto no editor depois.
+
+- O motor homr lê as notas, ritornelos e casas, mas **não lê os saltos**
+  (segno, To Coda, D.S. al Coda, CODA) e lê a **arcada ∨ impressa acima da
+  haste de ponta-cabeça**: como trinado (tr.), staccatissimo (cunhazinha ∨)
+  ou marcato ∧ junto do acento > verdadeiro embaixo; ⊓ muitas vezes vira só
+  acento. Resultado bruto do caso: 73 acentos, 0 arcadas.
+- **Conferência visual na transcrição:** o agente confere a imagem sistema
+  a sistema e acerta nota a nota — arcada ⊓/∨ acima da haste conforme o
+  impresso (ou nenhuma), **acento > só onde o impresso tem, do lado da
+  cabeça** (haste para cima, acento embaixo da pauta; arcada em cima e
+  acento embaixo são sinais independentes, nunca a mesma coisa); sinal
+  falso do motor sai, marcato/trinado/staccatissimo de verdade fica, casa
+  que falta entra, salto claramente legível entra como direction+sound sem
+  tocar em altura/valor, e a **contagem impresso × arquivo fecha** antes
+  de concluir. Sinal ilegível fica como o motor leu, sem chute.
+- **Rede determinística no servidor** (`corrigirArcadasDePontaCabeca`, só
+  na conclusão da transcrição foto/PDF, nunca ao salvar edição): acento
+  duplo ∧+> vira ∨ mantendo o >; trinado/staccatissimo só viram ∨ com a
+  assinatura da confusão em força (≥3 acentos duplos e ≥8 candidatos) —
+  partitura sem essa assinatura não é tocada.
+- **Conserto manual continua possível:** cada sinal é clicável sozinho; o
+  painel do sinal troca acento/marcato/ornamento lido errado para ⊓/∨/>/∧
+  (em lote com Shift em várias notas), vira o lado do acento (↑/↓) e apaga
+  só o sinal, sem tocar na nota.
+- **Saltos inseríveis** pelo bloco Barras: segno/CODA na primeira nota do
+  trecho, To Coda na primeira depois do sinal, D.S./D.C./Fine no compasso;
+  cada salto é único (de novo no mesmo compasso apaga, em outro move),
+  desenhado e clicável na folha.
+- Trocar transcrição errada pela reimportada conferida, sem duplicata:
+  ação `substituirPartituraReimportada` (apaga a antiga só com id+título
+  conferindo). No caso, a versão verificada ficou com 48 ∨, 7 ⊓, 78
+  acentos >, segno/To Coda/D.S. al Coda/CODA e casas 1/2 nos lugares certos.
 
 ## 4. Salvar na base: principal × variante
 
@@ -194,6 +293,9 @@ explicação nas telas**; cara de aplicação usável. O transcritor é a
 - **Relógio por voz:** pausa de uma voz não segura as outras.
 - Ritornelos/casas respeitados por padrão (toggle "Respeitar repetições");
   clique num compasso toca/pula para lá durante a reprodução.
+- **Player segue o salto:** D.S./D.C. volta ao segno/início uma vez; na
+  volta, o To Coda pula para a CODA e o Fine encerra (na primeira passagem
+  os dois são ignorados); repetição já cumprida não se repete na volta.
 - BPM digitável; cordas sintetizadas por voz (violinos/viola/violoncelo,
   seletor Cordas/Piano/Simples) — aproximação, o ouvido do Kauan é o juiz.
 - Andamento convertido da unidade impressa do denominador da fórmula.
