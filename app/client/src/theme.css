@@ -21,19 +21,25 @@
 
 :root {
   color-scheme: light dark;
-  /* bancada clara: papel sobre madeira clara, latão */
-  --bg: #e9e4d8;
-  --surface: #f7f3ea;
-  --surface-2: #efe8da;
-  --text: #23201a;
-  --dim: #6d6455;
-  --border: #d5cbb6;
+  /* bancada clara moderna: papel quente, latão, menu lateral escuro */
+  --bg: #efede7;
+  --surface: #ffffff;
+  --surface-2: #f4f1ea;
+  --text: #211c14;
+  --dim: #6f675a;
+  --border: #ddd5c6;
   --accent: #9a6b1e;
   --accent-strong: #7d5514;
   --on-accent: #fff8ea;
   --ok: #2e7d5b;
   --erro: #b3261e;
-  --radius: 12px;
+  --tocando: #0e7c86;
+  --sidebar-bg: #211a12;
+  --sidebar-surface: #2d2417;
+  --sidebar-text: #f0e8da;
+  --sidebar-dim: #b3a58d;
+  --sidebar-border: #3d3222;
+  --radius: 14px;
   --space-surface: var(--surface);
   --space-surface-alt: var(--surface-2);
   --space-muted: var(--dim);
@@ -44,23 +50,33 @@
 @media (prefers-color-scheme: dark) {
   :root {
     /* bancada escura: grafite-azulado, folha branca salta, latão */
-    --bg: #16202a;
-    --surface: #1e2b38;
-    --surface-2: #243444;
+    --bg: #12161c;
+    --surface: #1a212b;
+    --surface-2: #212b38;
     --text: #e8edf1;
-    --dim: #8fa3b0;
-    --border: #33465a;
+    --dim: #93a5b3;
+    --border: #2c3a49;
     --accent: #c9973f;
     --accent-strong: #e0aa4e;
     --on-accent: #1c1503;
     --ok: #4cc38a;
     --erro: #ff8a80;
+    --tocando: #0e7c86;
+    --sidebar-bg: #0c1016;
+    --sidebar-surface: #161e29;
+    --sidebar-text: #e8edf1;
+    --sidebar-dim: #8496a7;
+    --sidebar-border: #22303f;
   }
 }
 
 @layer base {
-  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"], [type="range"]) {
     min-height: 2.25rem;
+  }
+  input[type="range"] {
+    min-height: 1.75rem;
+    cursor: pointer;
   }
 }
 
@@ -78,16 +94,84 @@
 .folha g.rest {
   cursor: pointer;
 }
+.folha g.note path,
+.folha g.note use,
+.folha g.rest path,
+.folha g.rest use {
+  transition: fill 0.15s ease;
+}
 .folha g.note:hover path,
 .folha g.note:hover use,
 .folha g.rest:hover path,
 .folha g.rest:hover use {
   fill: #9a6b1e;
 }
+/* seleção múltipla para juntar (tercina, ligadura, agrupar valores) */
+.folha g.nota-multiselecionada {
+  filter: drop-shadow(0 0 3px rgba(217, 119, 6, 0.75));
+}
+.folha g.nota-multiselecionada path,
+.folha g.nota-multiselecionada use {
+  fill: #d97706 !important;
+  stroke: #d97706;
+}
 .folha g.nota-selecionada path,
 .folha g.nota-selecionada use {
   fill: #b3261e !important;
   stroke: #b3261e;
+}
+/* sinais clicáveis no modo Editar: arcada, fermata, vírgula,
+   ligadura, arco, acidente, ponto, articulação e dinâmica, cada um
+   com alvo de toque invisível e generoso em volta do glifo */
+.folha g.sinal-clicavel {
+  cursor: pointer;
+}
+.folha g.sinal-clicavel:hover path:not(.sinal-alvo),
+.folha g.sinal-clicavel:hover use {
+  fill: #9a6b1e;
+}
+.folha g.sinal-selecionado {
+  filter: drop-shadow(0 0 4px rgba(179, 38, 30, 0.8));
+}
+.folha g.sinal-selecionado path:not(.sinal-alvo),
+.folha g.sinal-selecionado use,
+.folha g.sinal-selecionado ellipse {
+  fill: #b3261e !important;
+  stroke: #b3261e;
+}
+.folha .sinal-alvo,
+.folha .nota-alvo {
+  fill: #000000;
+  fill-opacity: 0;
+  stroke: none;
+  pointer-events: all;
+}
+.folha g.tie .sinal-alvo,
+.folha g.slur .sinal-alvo {
+  stroke: #000000;
+  stroke-opacity: 0;
+}
+/* regulador < >: são duas linhas, sem preenchimento */
+.folha g.hairpin path:not(.sinal-alvo),
+.folha g.hairpin polyline:not(.sinal-alvo) {
+  fill: none;
+}
+.folha g.hairpin.sinal-clicavel:hover path:not(.sinal-alvo),
+.folha g.hairpin.sinal-clicavel:hover polyline:not(.sinal-alvo) {
+  stroke: #9a6b1e;
+}
+.folha g.hairpin.sinal-selecionado path:not(.sinal-alvo),
+.folha g.hairpin.sinal-selecionado polyline:not(.sinal-alvo) {
+  stroke: #b3261e !important;
+}
+/* marcador do player: a nota que está soando agora (vence a seleção) */
+.folha g.nota-tocando {
+  filter: drop-shadow(0 0 3px rgba(14, 124, 134, 0.65));
+}
+.folha g.nota-tocando path,
+.folha g.nota-tocando use {
+  fill: var(--tocando) !important;
+  stroke: var(--tocando);
 }
 
 @keyframes pulso-suave {
@@ -97,6 +181,45 @@
 .pulsando {
   animation: pulso-suave 1.6s ease-in-out infinite;
 }
+
+@keyframes entrada-pagina {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.entrada-pagina {
+  /* sem fill "both": o transform retido viraria bloco contenedor e
+     quebraria o position:fixed do painel da ferramenta e do painel
+     do sinal selecionado (eles rolariam junto com a folha) */
+  animation: entrada-pagina 0.28s ease;
+}
+
+@keyframes entrada-gaveta {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+.entrada-gaveta {
+  animation: entrada-gaveta 0.24s ease both;
+}
+
+@keyframes entrada-fundo {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.entrada-fundo {
+  animation: entrada-fundo 0.2s ease both;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .pulsando { animation: none; }
+  .pulsando,
+  .entrada-pagina,
+  .entrada-gaveta,
+  .entrada-fundo {
+    animation: none;
+  }
+  .folha g.note path,
+  .folha g.note use,
+  .folha g.rest path,
+  .folha g.rest use {
+    transition: none;
+  }
 }

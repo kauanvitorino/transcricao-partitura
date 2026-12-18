@@ -1,5 +1,5 @@
 {
-  "description": "Aplicativo de transcrição de partitura por foto: envia a foto, a inteligência transcreve e a partitura abre editável para corrigir notas, figuras, tonalidade e dinâmicas.",
+  "description": "Aplicativo de transcrição de partitura por foto ou PDF: envia a foto ou escolhe as páginas do PDF, a inteligência transcreve página a página, junta numa partitura só e abre editável para corrigir notas, figuras, tonalidade e dinâmicas, com player e página de estudo de violino.",
   "entry": "client/dist/index.html",
   "name": "Transcrição de Partitura",
   "platformVersion": 33,

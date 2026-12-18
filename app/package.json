@@ -7,6 +7,7 @@
     "react": "19.2.5",
     "react-dom": "19.2.5",
     "recharts": "2.15.3",
+    "unpdf": "file:/home/hatch/workspace/space-deps/transcricao-de-partitura/411f1411f4af7caa23e9d27de29f40a3dd68cdcc86425507c18b37fdebf47d85d6fbe58c068eca150610f5502f9c3cdbc7e58779a7ff66c69c51a52a9d67e162.tgz",
     "verovio": "file:/home/hatch/workspace/space-deps/transcricao-de-partitura/fb97b1b80eb7002d051c5a342ffe0195c17a12910e588a7cd69c33fda7ccba9c6cb3fb6cadd54bc57f0faa1f5017350e5dc07898ff41a31e3173e86b90a37e2c.tgz",
     "zod": "4.4.3"
   },
