@@ -12,6 +12,7 @@ import { SafeAreaTopScrim, bytesToBase64 } from "@hatch/space-sdk/client";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import {
 AlertTriangle,
+ArrowLeft,
 BookOpen,
 Camera,
 Check,
@@ -163,6 +164,7 @@ type PdfAberto,
 import { Player, type ControlePlayer } from "./player";
 import { CampoNumerico } from "./campo-numerico";
 import { gerarPdfPartitura } from "./impressao";
+import { BotaoImprimir } from "./botao-imprimir";
 import { PainelEstudo } from "./estudo";
 import { PaginaHinario, SalvarNaBaseHinario } from "./hinario";
 import { CriarPartitura } from "./criar";
@@ -216,6 +218,16 @@ const TITULOS_PAGINA: Record<Pagina, string> = {
  * O último modo usado fica lembrado neste aparelho.
  */
 type ModoPartitura = "tocar" | "editar";
+
+/**
+ * Zoom SÓ da folha (nunca da página): 50%–300%, botões +/−, pinça
+ * sobre a folha, Ctrl+roda do mouse/trackpad e Ctrl+±/0 viram zoom
+ * da folha nesta tela, para o zoom do navegador não desorganizar
+ * barra, toolbox e player (que ficam sempre no tamanho normal).
+ */
+const ZOOM_FOLHA_MIN = 0.5;
+const ZOOM_FOLHA_MAX = 3;
+const ZOOM_FOLHA_PASSO = 1.25;
 
 /** Sinal desenhado selecionado pelo clique direto na folha. */
 interface SinalSelecionado {
@@ -573,6 +585,28 @@ function baixar(conteudo: BlobPart, tipo: string, nome: string) {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
+/**
+ * Quem rola a página é a raiz fixa do aplicativo
+ * ([data-generated-space-root], overflow:auto), não a janela:
+ * window.scrollBy/scrollTo aqui são no-op — foi assim que a folha
+ * parou de acompanhar o player. Toda rolagem da página passa por
+ * estes dois ajudantes.
+ */
+function rolavelDaPagina(): HTMLElement | null {
+  return (
+    document.querySelector<HTMLElement>("[data-generated-space-root]") ??
+    (document.scrollingElement as HTMLElement | null)
+  );
+}
+
+function rolarPaginaPor(deltaY: number, behavior: ScrollBehavior = "auto") {
+  rolavelDaPagina()?.scrollBy({ top: deltaY, behavior });
+}
+
+function rolarPaginaParaTopo() {
+  rolavelDaPagina()?.scrollTo({ top: 0 });
+}
+
 function formatarData(iso: string): string {
   const d = new Date(iso);
   return d.toLocaleString("pt-BR", {
@@ -632,7 +666,9 @@ export function App() {
   // zoom da folha (botões +/− e pinça), lembrado neste aparelho
   const [zoomFolha, setZoomFolha] = useState<number>(() => {
     const guardado = Number(localStorage.getItem("zoom-partitura"));
-    return guardado >= 1 && guardado <= 3 ? guardado : 1;
+    return guardado >= ZOOM_FOLHA_MIN && guardado <= ZOOM_FOLHA_MAX
+      ? guardado
+      : 1;
   });
   // seleção múltipla para juntar notas (tercina, ligadura, agrupar)
   const [selecoes, setSelecoes] = useState<NotaRef[]>([]);
@@ -698,6 +734,15 @@ export function App() {
     id: number;
     nome: string;
   } | null>(null);
+  // Botão Voltar da tela da partitura: ao voltar, a lista de destino
+  // (coleção/Hinário 5/Minhas transcrições) destaca a peça e rola até
+  // ela. Limpo ao navegar pelo menu ou abrir outra partitura.
+  const [destaqueVolta, setDestaqueVolta] = useState<{
+    partituraId: number | null;
+    numeroHinario: string | null;
+    varianteId: number | null;
+  } | null>(null);
+  const destaqueRoladoRef = useRef<string | null>(null);
   const [confirmarRestaurar, setConfirmarRestaurar] = useState(false);
   const [gerandoPdf, setGerandoPdf] = useState(false);
   const [desenho, setDesenho] = useState<Desenho | null>(null);
@@ -761,17 +806,13 @@ export function App() {
   });
   const [copiado, setCopiado] = useState<string | null>(null);
   const folhaRef = useRef<HTMLDivElement>(null);
-  // caixa rolável da folha (zoom horizontal) e o gesto de pinça
+  // caixa rolável da folha (zoom só dela, rolagem nos dois eixos)
+  // e o gesto de pinça
   const caixaFolhaRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef(zoomFolha);
   zoomRef.current = zoomFolha;
   const ponteirosRef = useRef(new Map<number, { x: number; y: number }>());
   const pincaRef = useRef<{ distancia: number; zoom: number } | null>(null);
-  const arrastoRef = useRef<{
-    x: number;
-    rolagem: number;
-    moveu: boolean;
-  } | null>(null);
   const suprimirCliqueAteRef = useRef(0);
   // arrasto vertical da nota selecionada (prévia + salva ao soltar)
   const arrastoNotaRef = useRef<{
@@ -947,9 +988,56 @@ export function App() {
   }, [reproducao, selecao]);
 
   function irPara(destino: Pagina) {
+    setDestaqueVolta(null);
     setPagina(destino);
     setMenuAberto(false);
-    window.scrollTo({ top: 0 });
+    rolarPaginaParaTopo();
+  }
+
+  // Para onde o botão Voltar da partitura leva: a coleção a que ela
+  // pertence (Hinário 5, coleção do usuário) ou Minhas transcrições
+  // quando é avulsa. Variante volta para o hino dela no Hinário 5.
+  const ehPecaHinario =
+    metaHinario !== null || colecaoDaPeca?.tipo === "hinario";
+  const rotuloDestinoVolta = ehPecaHinario
+    ? "Hinário 5"
+    : colecaoDaPeca
+      ? colecaoDaPeca.nome
+      : "Minhas transcrições";
+  const dicaVoltar = ehPecaHinario
+    ? varianteAtual && metaHinario
+      ? `Voltar para o ${metaHinario.numero.startsWith("C-") ? `Coro ${metaHinario.numero.slice(2)}` : `Hino ${metaHinario.numero}`} na coleção Hinário 5`
+      : "Voltar para a coleção Hinário 5"
+    : colecaoDaPeca
+      ? `Voltar para a coleção ${colecaoDaPeca.nome}`
+      : "Voltar para Minhas transcrições";
+
+  function voltarParaColecao() {
+    destaqueRoladoRef.current = null;
+    setDestaqueVolta({
+      partituraId,
+      numeroHinario: metaHinario?.numero ?? null,
+      varianteId: varianteAtual?.id ?? null,
+    });
+    setMenuAberto(false);
+    if (ehPecaHinario) {
+      setPagina("hinario");
+    } else if (colecaoDaPeca) {
+      const colecao =
+        listaColecoes.find((c) => c.id === colecaoDaPeca.id) ??
+        ({
+          id: colecaoDaPeca.id,
+          nome: colecaoDaPeca.nome,
+          tipo: "usuario",
+          totalPecas: 0,
+          totalEditadas: 0,
+        } as Colecao);
+      setColecaoAberta(colecao);
+      setPagina("colecao");
+    } else {
+      setBusca("");
+      setPagina("minhas");
+    }
   }
 
   function alternarPassoGithub(indice: number) {
@@ -1314,6 +1402,20 @@ export function App() {
   const transcrevendo =
     transcrever.isPending || trabalhoId !== null || enviandoPdf !== null;
 
+  // Voltou para Minhas transcrições: rola até a peça destacada.
+  useEffect(() => {
+    if (pagina !== "minhas" || !destaqueVolta?.partituraId || !lista.data)
+      return;
+    const chave = `minhas-${destaqueVolta.partituraId}`;
+    if (destaqueRoladoRef.current === chave) return;
+    const elemento = document.querySelector(
+      `[data-peca-id="${destaqueVolta.partituraId}"]`,
+    );
+    if (!elemento) return;
+    destaqueRoladoRef.current = chave;
+    elemento.scrollIntoView({ block: "center" });
+  }, [pagina, destaqueVolta, lista.data]);
+
   useEffect(() => {
     if (!transcrevendo) return;
     setSegundos(0);
@@ -1405,13 +1507,13 @@ export function App() {
         elemento?.classList.add("nota-selecionada");
         if (elemento && rolarParaSelecaoRef.current) {
           rolarParaSelecaoRef.current = false;
-          elemento.scrollIntoView({
-            block: "nearest",
-            behavior: window.matchMedia("(prefers-reduced-motion: reduce)")
-              .matches
+          rolarCaixaParaElemento(
+            elemento,
+            24,
+            window.matchMedia("(prefers-reduced-motion: reduce)").matches
               ? "auto"
               : "smooth",
-          });
+          );
         }
       }
     }
@@ -1435,16 +1537,13 @@ export function App() {
     const folha = folhaRef.current;
     const elemento = folha?.querySelector("g.sinal-selecionado");
     if (!elemento) return;
-    const caixa = elemento.getBoundingClientRect();
-    if (caixa.bottom > window.innerHeight - 300 || caixa.top < 190) {
-      window.scrollBy({
-        top: caixa.top - 220,
-        behavior: window.matchMedia("(prefers-reduced-motion: reduce)")
-          .matches
-          ? "auto"
-          : "smooth",
-      });
-    }
+    rolarCaixaParaElemento(
+      elemento,
+      48,
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        ? "auto"
+        : "smooth",
+    );
   }, [sinalSelecionado, desenho]);
 
   // salvamento automático das edições
@@ -1674,11 +1773,16 @@ export function App() {
   // --- zoom da folha: botões +/− e pinça, mantendo o ponto focado ---
 
   function aplicarZoom(novoZoom: number, focoX?: number, focoY?: number) {
-    const alvo = Math.min(3, Math.max(1, novoZoom));
+    let alvo = Math.min(ZOOM_FOLHA_MAX, Math.max(ZOOM_FOLHA_MIN, novoZoom));
+    // encaixa no 100% quando a pinça passa perto dele
+    if (Math.abs(alvo - 1) < 0.015) alvo = 1;
     const caixa = caixaFolhaRef.current;
     const atual = zoomRef.current;
     if (Math.abs(alvo - atual) < 0.001) return;
-    // ponto do conteúdo sob o foco, para ele ficar parado na tela
+    // ponto da folha sob o foco (em coordenadas de 100%), para ele
+    // ficar parado na tela: a caixa rola nos dois eixos, a página
+    // não mexe. Abaixo de 100% a folha fica centrada na caixa, então
+    // a margem de centralização entra na conta dos dois lados.
     let conteudoX: number | null = null;
     let conteudoY: number | null = null;
     let fx = 0;
@@ -1686,9 +1790,13 @@ export function App() {
     if (caixa) {
       const ret = caixa.getBoundingClientRect();
       fx = (focoX ?? ret.left + ret.width / 2) - ret.left;
-      fy = focoY ?? Math.min(ret.top + ret.height / 2, window.innerHeight / 2);
-      conteudoX = (caixa.scrollLeft + fx) / atual;
-      conteudoY = (fy - ret.top) / atual;
+      fy = (focoY ?? ret.top + ret.height / 2) - ret.top;
+      const margemAtual = Math.max(
+        0,
+        (caixa.clientWidth - atual * caixa.clientWidth) / 2,
+      );
+      conteudoX = (caixa.scrollLeft + fx - margemAtual) / atual;
+      conteudoY = (caixa.scrollTop + fy) / atual;
     }
     zoomRef.current = alvo;
     setZoomFolha(alvo);
@@ -1700,10 +1808,12 @@ export function App() {
     requestAnimationFrame(() => {
       const caixaAgora = caixaFolhaRef.current;
       if (!caixaAgora || conteudoX === null || conteudoY === null) return;
-      caixaAgora.scrollLeft = conteudoX * alvo - fx;
-      const ret = caixaAgora.getBoundingClientRect();
-      const deslocamento = ret.top + conteudoY * alvo - fy;
-      if (Math.abs(deslocamento) > 1) window.scrollBy(0, deslocamento);
+      const margemNova = Math.max(
+        0,
+        (caixaAgora.clientWidth - alvo * caixaAgora.clientWidth) / 2,
+      );
+      caixaAgora.scrollLeft = margemNova + conteudoX * alvo - fx;
+      caixaAgora.scrollTop = conteudoY * alvo - fy;
     });
   }
 
@@ -1717,9 +1827,95 @@ export function App() {
     aplicarZoom(
       zoomRef.current * fator,
       ret.left + ret.width / 2,
-      Math.min(ret.top + ret.height / 2, window.innerHeight / 2),
+      ret.top + ret.height / 2,
     );
   }
+
+  /**
+   * Rola só a caixa da folha até o elemento aparecer dentro dela
+   * (seleção, sinal, marcador do player) — a página fica onde está,
+   * então barra/toolbox/player não saem do lugar em nenhum zoom.
+   */
+  function rolarCaixaParaElemento(
+    elemento: Element,
+    margem = 24,
+    behavior: ScrollBehavior = "auto",
+  ) {
+    const caixa = caixaFolhaRef.current;
+    if (!caixa) return;
+    const retCaixa = caixa.getBoundingClientRect();
+    const ret = elemento.getBoundingClientRect();
+    let dx = 0;
+    let dy = 0;
+    if (ret.top < retCaixa.top + margem) dy = ret.top - (retCaixa.top + margem);
+    else if (ret.bottom > retCaixa.bottom - margem)
+      dy = Math.min(ret.bottom - (retCaixa.bottom - margem), ret.top - (retCaixa.top + margem));
+    if (ret.left < retCaixa.left + margem) dx = ret.left - (retCaixa.left + margem);
+    else if (ret.right > retCaixa.right - margem)
+      dx = Math.min(ret.right - (retCaixa.right - margem), ret.left - (retCaixa.left + margem));
+    if (dx !== 0 || dy !== 0) caixa.scrollBy({ left: dx, top: dy, behavior });
+  }
+
+  // Zoom do navegador nesta tela vira zoom da folha: Ctrl+roda do
+  // mouse e pinça de trackpad (chega como Ctrl+wheel) ampliam só a
+  // partitura no ponto do cursor; fora da folha, só impede a página
+  // de ampliar e desorganizar barra/toolbox/player. Pinça do Safari
+  // (gesture*) idem. Ctrl+±/0 fica no atalho de teclado abaixo.
+  useEffect(() => {
+    if (pagina !== "editar" || !xml) return;
+    function aoRodar(evento: WheelEvent) {
+      if (!evento.ctrlKey && !evento.metaKey) return;
+      evento.preventDefault();
+      const delta =
+        evento.deltaY * (evento.deltaMode === 1 ? 16 : 1);
+      const fator = Math.exp(-delta * 0.002);
+      const caixa = caixaFolhaRef.current;
+      const dentroDaFolha =
+        caixa !== null &&
+        evento.target instanceof Node &&
+        caixa.contains(evento.target);
+      if (dentroDaFolha) {
+        aplicarZoom(zoomRef.current * fator, evento.clientX, evento.clientY);
+      } else {
+        zoomPorBotao(fator);
+      }
+    }
+    let gestoZoomInicial: number | null = null;
+    function aoGestoInicio(evento: Event) {
+      evento.preventDefault();
+      gestoZoomInicial = zoomRef.current;
+    }
+    function aoGestoMudar(evento: Event) {
+      evento.preventDefault();
+      const gesto = evento as Event & {
+        scale?: number;
+        clientX?: number;
+        clientY?: number;
+      };
+      if (gestoZoomInicial === null || !gesto.scale) return;
+      aplicarZoom(
+        gestoZoomInicial * gesto.scale,
+        gesto.clientX,
+        gesto.clientY,
+      );
+    }
+    function aoGestoFim(evento: Event) {
+      evento.preventDefault();
+      gestoZoomInicial = null;
+    }
+    window.addEventListener("wheel", aoRodar, { passive: false });
+    window.addEventListener("gesturestart", aoGestoInicio);
+    window.addEventListener("gesturechange", aoGestoMudar);
+    window.addEventListener("gestureend", aoGestoFim);
+    return () => {
+      window.removeEventListener("wheel", aoRodar);
+      window.removeEventListener("gesturestart", aoGestoInicio);
+      window.removeEventListener("gesturechange", aoGestoMudar);
+      window.removeEventListener("gestureend", aoGestoFim);
+    };
+    // aplicarZoom/zoomPorBotao leem refs; só a tela importa aqui
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pagina, xml]);
 
   /**
    * Arrasto vertical da nota: começa só na cabeça de uma nota já
@@ -1821,7 +2017,7 @@ export function App() {
     arrastoNotaRef.current = null;
     setPreviaArrasto(null);
     if (caixaFolhaRef.current) {
-      caixaFolhaRef.current.style.touchAction = "pan-y";
+      caixaFolhaRef.current.style.touchAction = "pan-x pan-y";
     }
   }
 
@@ -1829,7 +2025,9 @@ export function App() {
     const arrasto = arrastoNotaRef.current;
     if (!arrasto || arrasto.pointerId !== evento.pointerId) return false;
     const dy = evento.clientY - arrasto.yInicial;
-    if (!arrasto.moveu && Math.abs(dy) < 5) return true;
+    // limiar proporcional ao zoom: em 50% meio espaço tem poucos px
+    const limiar = Math.max(3, arrasto.geometria.meioEspacoPx * 0.6);
+    if (!arrasto.moveu && Math.abs(dy) < limiar) return true;
     arrasto.moveu = true;
     evento.preventDefault();
     const graus = Math.max(
@@ -1871,9 +2069,9 @@ export function App() {
     return true;
   }
 
-  // pinça com dois dedos amplia; um dedo na horizontal arrasta a
-  // folha ampliada (na vertical, a rolagem da página continua nativa
-  // pelo touch-action: pan-y da caixa)
+  // pinça com dois dedos amplia/diminui só a folha, mantendo o ponto
+  // entre os dedos; um dedo rola a caixa nativamente nos dois eixos
+  // (touch-action: pan-x pan-y, sem pinch-zoom do navegador)
   function ponteiroNaFolha(evento: React.PointerEvent<HTMLDivElement>) {
     if (tentarIniciarArrastoNota(evento)) {
       if (evento.pointerType !== "mouse") {
@@ -1897,16 +2095,9 @@ export function App() {
           zoom: zoomRef.current,
         };
       }
-      arrastoRef.current = null;
       // segundo dedo = pinça: cancela o arrasto da nota sem salvar
       limparPreviaArrasto();
       suprimirCliqueAteRef.current = Date.now() + 400;
-    } else if (ponteirosRef.current.size === 1) {
-      arrastoRef.current = {
-        x: evento.clientX,
-        rolagem: caixaFolhaRef.current?.scrollLeft ?? 0,
-        moveu: false,
-      };
     }
   }
 
@@ -1937,27 +2128,14 @@ export function App() {
         (a.y + b.y) / 2,
       );
       suprimirCliqueAteRef.current = Date.now() + 400;
-      return;
     }
-    if (
-      ponteirosRef.current.size === 1 &&
-      arrastoRef.current &&
-      zoomRef.current > 1
-    ) {
-      const dx = evento.clientX - arrastoRef.current.x;
-      if (Math.abs(dx) > 8) arrastoRef.current.moveu = true;
-      if (arrastoRef.current.moveu && caixaFolhaRef.current) {
-        caixaFolhaRef.current.scrollLeft = arrastoRef.current.rolagem - dx;
-        suprimirCliqueAteRef.current = Date.now() + 250;
-      }
-    }
+    // um dedo só: a rolagem da caixa é nativa (pan-x pan-y)
   }
 
   function soltarPonteiroNaFolha(evento: React.PointerEvent<HTMLDivElement>) {
     soltarArrastoNota(evento);
     ponteirosRef.current.delete(evento.pointerId);
     if (ponteirosRef.current.size < 2) pincaRef.current = null;
-    if (ponteirosRef.current.size === 0) arrastoRef.current = null;
   }
 
   function cancelarPonteiroNaFolha(evento: React.PointerEvent<HTMLDivElement>) {
@@ -1968,7 +2146,6 @@ export function App() {
     }
     ponteirosRef.current.delete(evento.pointerId);
     if (ponteirosRef.current.size < 2) pincaRef.current = null;
-    if (ponteirosRef.current.size === 0) arrastoRef.current = null;
   }
 
   function refDeIdNota(id: string | null): NotaRef | null {
@@ -2091,7 +2268,11 @@ export function App() {
         evento.clientX - (ret.left + ret.width / 2),
         evento.clientY - (ret.top + ret.height / 2),
       );
-      const limite = atingido ? 48 : 28;
+      // limite acompanha o zoom: em 50% os sinais ficam perto e um
+      // raio fixo roubaria o clique da nota vizinha; em 300% o alvo
+      // invisível já é enorme e o sinal atingido sempre entra
+      const escalaLimite = Math.min(1.5, Math.max(0.55, zoomRef.current));
+      const limite = (atingido ? 48 : 28) * escalaLimite;
       if (
         (distancia <= limite || grupo === atingido) &&
         (!melhor || distancia < melhor.distancia)
@@ -2209,6 +2390,9 @@ export function App() {
           ?.inicio ??
         reproducao?.eventos.find((e) => e.compasso === compasso)?.inicio ??
         0;
+      // salto pelo clique: o próximo marcador rola a folha até o
+      // sistema clicado, mesmo se for o compasso que já tocava
+      ultimoCompassoRoladoRef.current = -1;
       playerRef.current?.tocarDe(inicio);
       setUltimoAtalho(`Compasso ${compasso + 1} — tocando daqui.`);
       evento.currentTarget.focus({ preventScroll: true });
@@ -2355,15 +2539,14 @@ export function App() {
     const d = desenhoRef.current;
     if (!folha || !d) return;
     const ids = new Set<string>();
-    let primeiro: Element | null = null;
+    const elementos: Element[] = [];
     let compassoMinimo = Number.POSITIVE_INFINITY;
     for (const chave of refs) {
       const id = d.mapaDestaque.get(chave);
       if (!id) continue;
       ids.add(id);
-      if (!primeiro) {
-        primeiro = folha.querySelector(`g[id="${CSS.escape(id)}"]`);
-      }
+      const elemento = folha.querySelector(`g[id="${CSS.escape(id)}"]`);
+      if (elemento) elementos.push(elemento);
       const compasso = Number(chave.split(":")[1]);
       if (!Number.isNaN(compasso)) {
         compassoMinimo = Math.min(compassoMinimo, compasso);
@@ -2381,30 +2564,39 @@ export function App() {
       ultimoCompassoRoladoRef.current = -1;
       return;
     }
-    if (primeiro && rolagemRef.current) {
-      const caixa = primeiro.getBoundingClientRect();
-      // a pauta que está tocando fica no topo da faixa visível, nunca
-      // atrás do player fixo embaixo (no celular ele é alto); com
-      // zoom, a nota também pode sair pela lateral da caixa
-      const player = document.querySelector(
-        '[aria-label="Player da transcrição"]',
-      );
-      const topoPlayer =
-        player?.getBoundingClientRect().top ?? window.innerHeight - 230;
+    if (elementos.length > 0 && rolagemRef.current) {
+      // caixa união das notas soando: num sistema de várias pautas,
+      // quem manda é a nota mais alta (topo do sistema) e a mais
+      // baixa (não pode ficar atrás do player)
+      const caixas = elementos.map((el) => el.getBoundingClientRect());
+      const caixa = {
+        top: Math.min(...caixas.map((c) => c.top)),
+        bottom: Math.max(...caixas.map((c) => c.bottom)),
+        left: Math.min(...caixas.map((c) => c.left)),
+        right: Math.max(...caixas.map((c) => c.right)),
+        width: 0,
+      };
+      caixa.width = caixa.right - caixa.left;
+      // quem rola acompanhando é a caixa da folha (nos dois eixos,
+      // em qualquer zoom): o sistema tocando fica no topo dela,
+      // nunca atrás do player — a caixa já termina acima dele e a
+      // página não mexe, então barra e player ficam parados
       const caixaFolhaEl = caixaFolhaRef.current;
       const caixaFolha = caixaFolhaEl?.getBoundingClientRect();
-      const foraDaLateral = caixaFolha
-        ? caixa.left < caixaFolha.left + 8 ||
-          caixa.right > caixaFolha.right - 8
-        : caixa.left < 0 || caixa.right > window.innerWidth;
+      if (!caixaFolhaEl || !caixaFolha) return;
+      const foraDaLateral =
+        caixa.left < caixaFolha.left + 8 ||
+        caixa.right > caixaFolha.right - 8;
       const foraDaFaixa =
-        caixa.top < 96 || caixa.bottom > topoPlayer - 8 || foraDaLateral;
+        caixa.top < caixaFolha.top + 4 ||
+        caixa.bottom > caixaFolha.bottom - 8 ||
+        foraDaLateral;
       const foraDaTela =
-        caixa.bottom < 0 ||
-        caixa.top > window.innerHeight ||
-        caixa.right < 0 ||
-        caixa.left > window.innerWidth;
-      // rola ao trocar de compasso; se a nota saiu da tela de vez
+        caixa.bottom < caixaFolha.top ||
+        caixa.top > caixaFolha.bottom ||
+        caixa.right < caixaFolha.left ||
+        caixa.left > caixaFolha.right;
+      // rola ao trocar de compasso; se a nota saiu da caixa de vez
       // (rolagem manual no meio da reprodução), traz de volta já
       if (
         foraDaFaixa &&
@@ -2416,17 +2608,28 @@ export function App() {
         ).matches
           ? ("auto" as const)
           : ("smooth" as const);
-        // topo da faixa visível: abaixo do cabeçalho/barra de modos
-        window.scrollBy({ top: caixa.top - 190, behavior: comportamento });
-        if (caixaFolhaEl && caixaFolha && foraDaLateral) {
-          caixaFolhaEl.scrollBy({
-            left:
-              caixa.left -
-              (caixaFolha.left + caixaFolha.width / 2) +
-              caixa.width / 2,
-            behavior: comportamento,
-          });
+        // se a própria caixa saiu da tela (página rolada para longe),
+        // traz a caixa de volta para baixo da barra fixa uma vez
+        if (caixaFolha.bottom < 0 || caixaFolha.top > window.innerHeight) {
+          const barra = document.querySelector<HTMLElement>(
+            "[data-barra-partitura]",
+          );
+          const topoBarra = barra
+            ? (Number.parseFloat(getComputedStyle(barra).top) || 0) +
+              barra.getBoundingClientRect().height +
+              8
+            : 120;
+          rolarPaginaPor(caixaFolha.top - topoBarra, comportamento);
         }
+        caixaFolhaEl.scrollBy({
+          top: caixa.top - (caixaFolha.top + 8),
+          left: foraDaLateral
+            ? caixa.left -
+              (caixaFolha.left + caixaFolha.width / 2) +
+              caixa.width / 2
+            : 0,
+          behavior: comportamento,
+        });
       } else if (compassoMinimo !== ultimoCompassoRoladoRef.current) {
         ultimoCompassoRoladoRef.current = compassoMinimo;
       }
@@ -3388,6 +3591,21 @@ export function App() {
     if (!xml || (pagina !== "editar" && pagina !== "estudo")) return;
     function aoTeclar(evento: KeyboardEvent) {
       const alvo = evento.target as Element | null;
+      // Ctrl/Cmd + − 0 na tela da partitura: zoom só da folha, nunca
+      // o zoom da página do navegador (que desorganiza tudo)
+      if (
+        pagina === "editar" &&
+        (evento.ctrlKey || evento.metaKey) &&
+        !evento.altKey &&
+        ["+", "=", "-", "_", "0"].includes(evento.key)
+      ) {
+        evento.preventDefault();
+        if (evento.key === "0") aplicarZoom(1);
+        else if (evento.key === "+" || evento.key === "=")
+          zoomPorBotao(ZOOM_FOLHA_PASSO);
+        else zoomPorBotao(1 / ZOOM_FOLHA_PASSO);
+        return;
+      }
       if (
         alvo?.closest(
           "input, select, textarea, [contenteditable='true']",
@@ -4527,8 +4745,10 @@ export function App() {
                   {salvasFiltradas.map((p) => (
                     <li
                       key={p.id}
-                      className={`flex flex-col rounded-[var(--radius)] bg-[var(--surface)] p-4 shadow-sm ring-1 transition-shadow hover:shadow-md ${
-                        p.id === partituraId
+                      data-peca-id={p.id}
+                      className={`flex scroll-mt-24 flex-col rounded-[var(--radius)] bg-[var(--surface)] p-4 shadow-sm ring-1 transition-shadow hover:shadow-md ${
+                        p.id === partituraId ||
+                        p.id === destaqueVolta?.partituraId
                           ? "ring-2 ring-[var(--accent)]"
                           : "ring-[var(--border)]"
                       }`}
@@ -4564,6 +4784,12 @@ export function App() {
                           <PencilLine size={16} aria-hidden />
                           Abrir partitura
                         </button>
+                        <BotaoImprimir
+                          titulo={p.titulo}
+                          pedido={{ partituraId: p.id }}
+                          onAviso={setAviso}
+                          onErro={setErro}
+                        />
                         {confirmarExcluir === p.id ? (
                           <>
                             <button
@@ -4631,6 +4857,7 @@ export function App() {
               colecao={colecaoAtual}
               colecoes={listaColecoes}
               partituraAbertaId={partituraId}
+              destaqueId={destaqueVolta?.partituraId ?? null}
               onVoltar={() => irPara("colecoes")}
               onAbrirPeca={(id) => abrirSalva.mutate(id)}
               onAviso={setAviso}
@@ -4641,6 +4868,8 @@ export function App() {
           {/* ============ PÁGINA: HINÁRIO 5 ============ */}
           {pagina === "hinario" && (
             <PaginaHinario
+              numeroDestacado={destaqueVolta?.numeroHinario ?? null}
+              varianteDestacadaId={destaqueVolta?.varianteId ?? null}
               onAbrir={(numero) => abrirHinario.mutate(numero)}
               abrindoNumero={
                 abrirHinario.isPending ? (abrirHinario.variables ?? null) : null
@@ -4653,6 +4882,8 @@ export function App() {
                   ? (abrirVariante.variables ?? null)
                   : null
               }
+              onAviso={setAviso}
+              onErro={setErro}
             />
           )}
 
@@ -4705,7 +4936,20 @@ export function App() {
               ) : (
                 <>
                   {/* barra compacta: título, modo, zoom, exportar */}
-                  <div className="sticky top-[4.25rem] z-20 flex flex-wrap items-center gap-1.5 rounded-[var(--radius)] bg-[var(--surface)]/95 px-2 py-1.5 shadow-md ring-1 ring-[var(--border)] backdrop-blur lg:top-2">
+                  <div data-barra-partitura className="sticky top-[4.25rem] z-20 flex flex-wrap items-center gap-1.5 rounded-[var(--radius)] bg-[var(--surface)]/95 px-2 py-1.5 shadow-md ring-1 ring-[var(--border)] backdrop-blur lg:top-2">
+                    <button
+                      type="button"
+                      onClick={voltarParaColecao}
+                      aria-label={dicaVoltar}
+                      title={dicaVoltar}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border)] px-2.5 py-2 text-sm font-semibold"
+                    >
+                      <ArrowLeft size={16} aria-hidden />
+                      Voltar
+                      <span className="hidden max-w-36 truncate font-normal text-[var(--dim)] md:inline">
+                        · {rotuloDestinoVolta}
+                      </span>
+                    </button>
                     {modoPartitura === "editar" ? (
                       <>
                         <label className="sr-only" htmlFor="titulo-partitura">
@@ -4787,14 +5031,14 @@ export function App() {
                         <PencilLine size={16} aria-hidden /> Editar
                       </button>
                     </div>
-                    <div role="group" aria-label="Zoom da partitura" className="flex items-center gap-1">
-                      <button type="button" aria-label="Diminuir o zoom da partitura" title="Diminuir o zoom" disabled={zoomFolha <= 1} onClick={() => zoomPorBotao(1 / 1.3)} className="rounded-lg border border-[var(--border)] p-2 disabled:opacity-40">
+                    <div role="group" aria-label="Zoom da partitura" data-zoom-folha={Math.round(zoomFolha * 100)} className="flex items-center gap-1">
+                      <button type="button" aria-label="Diminuir o zoom da partitura" title="Diminuir o zoom só da partitura (até 50%)" disabled={zoomFolha <= ZOOM_FOLHA_MIN} onClick={() => zoomPorBotao(1 / ZOOM_FOLHA_PASSO)} className="rounded-lg border border-[var(--border)] p-2 disabled:opacity-40">
                         <ZoomOut size={16} aria-hidden />
                       </button>
-                      <button type="button" aria-label={`Zoom da partitura em ${Math.round(zoomFolha * 100)}%. Toque para voltar a 100%`} title="Voltar o zoom a 100%" onClick={() => aplicarZoom(1)} className="min-w-14 rounded-lg border border-[var(--border)] px-1.5 py-1.5 text-sm font-medium">
+                      <button type="button" aria-label={`Zoom da partitura em ${Math.round(zoomFolha * 100)}%. Toque para voltar a 100%`} title="Voltar o zoom da partitura a 100%" onClick={() => aplicarZoom(1)} className="min-w-14 rounded-lg border border-[var(--border)] px-1.5 py-1.5 text-sm font-medium tabular-nums">
                         {Math.round(zoomFolha * 100)}%
                       </button>
-                      <button type="button" aria-label="Aumentar o zoom da partitura" title="Aumentar o zoom" disabled={zoomFolha >= 3} onClick={() => zoomPorBotao(1.3)} className="rounded-lg border border-[var(--border)] p-2 disabled:opacity-40">
+                      <button type="button" aria-label="Aumentar o zoom da partitura" title="Aumentar o zoom só da partitura (até 300%)" disabled={zoomFolha >= ZOOM_FOLHA_MAX} onClick={() => zoomPorBotao(ZOOM_FOLHA_PASSO)} className="rounded-lg border border-[var(--border)] p-2 disabled:opacity-40">
                         <ZoomIn size={16} aria-hidden />
                       </button>
                     </div>
@@ -6847,20 +7091,33 @@ export function App() {
                           </button>
                         </div>
                       )}
-                      {/* caixa do zoom: a folha cresce dentro dela e
-                          rola na horizontal; pinça amplia mantendo o
-                          ponto focado, um dedo arrasta a folha ampliada */}
+                      {/* caixa do zoom: SÓ a folha cresce/encolhe
+                          dentro dela (50%–300%), rolando na horizontal
+                          e na vertical sem mexer a página — barra,
+                          toolbox e player ficam no tamanho normal.
+                          Pinça amplia mantendo o ponto focado, um
+                          dedo rola a caixa nos dois eixos */}
                       <div
                         key="caixa-folha"
                         ref={caixaFolhaRef}
+                        data-caixa-folha
                         onPointerDown={ponteiroNaFolha}
                         onPointerMove={moverPonteiroNaFolha}
                         onPointerUp={soltarPonteiroNaFolha}
                         onPointerCancel={cancelarPonteiroNaFolha}
-                        className="overflow-x-auto rounded-[var(--radius)]"
-                        style={{ touchAction: "pan-y" }}
+                        className={`min-h-40 overflow-auto overscroll-contain rounded-[var(--radius)] ${
+                          modoPartitura === "tocar"
+                            ? "max-h-[calc(100dvh-21rem)] lg:max-h-[calc(100dvh-15rem)]"
+                            : "max-h-[calc(100dvh-10.5rem)] lg:max-h-[calc(100dvh-6rem)]"
+                        }`}
+                        style={{ touchAction: "pan-x pan-y" }}
                       >
-                        <div style={{ width: `${zoomFolha * 100}%` }}>
+                        <div
+                          style={{
+                            width: `${zoomFolha * 100}%`,
+                            marginInline: "auto",
+                          }}
+                        >
                           <div
                             ref={folhaRef}
                             onClick={clicarNaFolha}
@@ -6868,8 +7125,8 @@ export function App() {
                             className="folha overflow-hidden rounded-[var(--radius)] shadow-lg ring-1 ring-[var(--border)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
                             aria-label={
                               modoPartitura === "tocar"
-                                ? "Partitura no modo Tocar. Toque num compasso para pular a reprodução para ele. O marcador azul-esverdeado mostra a nota que o player está tocando. Pinça ou botões de zoom ampliam a folha."
-                                : "Partitura no modo Editar, sem player. Toque numa nota para selecionar, Shift+clique marca várias notas (a seleção fica ao abrir as ferramentas; Esc ou clique fora da partitura limpa), ou toque direto num sinal — arcada, fermata, ligadura, arco, acidente, ponto, dinâmica, regulador. Com a nota selecionada, clicar noutra linha ou espaço do compasso move a nota para aquela altura, e arrastar a nota na vertical também move, salvando ao soltar. Arcada clicada de novo vira para cima ou para baixo; Delete apaga só o sinal selecionado. Pinça ou botões de zoom ampliam a folha."
+                                ? "Partitura no modo Tocar. Toque num compasso para pular a reprodução para ele. O marcador azul-esverdeado mostra a nota que o player está tocando. Pinça ou botões de zoom ampliam ou diminuem só a folha, de 50% a 300%, sem ampliar a página."
+                                : "Partitura no modo Editar, sem player. Toque numa nota para selecionar, Shift+clique marca várias notas (a seleção fica ao abrir as ferramentas; Esc ou clique fora da partitura limpa), ou toque direto num sinal — arcada, fermata, ligadura, arco, acidente, ponto, dinâmica, regulador. Com a nota selecionada, clicar noutra linha ou espaço do compasso move a nota para aquela altura, e arrastar a nota na vertical também move, salvando ao soltar. Arcada clicada de novo vira para cima ou para baixo; Delete apaga só o sinal selecionado. Pinça ou botões de zoom ampliam ou diminuem só a folha, de 50% a 300%, sem ampliar a página."
                             }
                           >
                             {desenho?.paginas.map((paginaSvg, i) => (
@@ -6886,6 +7143,10 @@ export function App() {
                               </p>
                             )}
                           </div>
+                          {/* respiro no fim da rolagem da caixa: o
+                              último sistema sobe acima do player /
+                              painel do sinal fixos embaixo */}
+                          <div aria-hidden className="h-28" />
                         </div>
                       </div>
                       {desenhando && desenho && (

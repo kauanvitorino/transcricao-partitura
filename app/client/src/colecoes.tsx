@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 ArrowLeft,
@@ -16,6 +16,7 @@ X,
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
+import { BotaoImprimir } from "./botao-imprimir";
 
 const FIELDS = actionFields<typeof Actions>();
 
@@ -429,6 +430,7 @@ export function PaginaColecao({
   colecao,
   colecoes,
   partituraAbertaId,
+  destaqueId,
   onVoltar,
   onAbrirPeca,
   onAviso,
@@ -437,6 +439,8 @@ export function PaginaColecao({
   colecao: Colecao;
   colecoes: Colecao[];
   partituraAbertaId: number | null;
+  /** Peça de onde o usuário voltou: destacada e rolada até ela. */
+  destaqueId?: number | null;
   onVoltar: () => void;
   onAbrirPeca: (id: number) => void;
   onAviso: (mensagem: string) => void;
@@ -457,6 +461,18 @@ export function PaginaColecao({
     queryKey: ["partituras", "colecao", colecao.id],
     queryFn: () => api.listarPartituras({ colecaoId: colecao.id }),
   });
+  const secaoRef = useRef<HTMLElement>(null);
+  const destaqueRoladoRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!destaqueId || !lista.data) return;
+    if (destaqueRoladoRef.current === destaqueId) return;
+    const elemento = secaoRef.current?.querySelector(
+      `[data-peca-id="${destaqueId}"]`,
+    );
+    if (!elemento) return;
+    destaqueRoladoRef.current = destaqueId;
+    elemento.scrollIntoView({ block: "center" });
+  }, [destaqueId, lista.data]);
   const pecas = (lista.data?.partituras ?? [])
     .filter((p) => p.titulo.toLowerCase().includes(busca.trim().toLowerCase()))
     .sort((a, b) =>
@@ -506,7 +522,11 @@ export function PaginaColecao({
   });
 
   return (
-    <section key={`colecao-${colecao.id}`} className="entrada-pagina">
+    <section
+      key={`colecao-${colecao.id}`}
+      ref={secaoRef}
+      className="entrada-pagina"
+    >
       <button
         type="button"
         onClick={onVoltar}
@@ -714,8 +734,9 @@ export function PaginaColecao({
           {pecas.map((p) => (
             <li
               key={p.id}
-              className={`flex flex-col rounded-[var(--radius)] bg-[var(--surface)] p-4 shadow-sm ring-1 transition-shadow hover:shadow-md ${
-                p.id === partituraAbertaId
+              data-peca-id={p.id}
+              className={`flex scroll-mt-24 flex-col rounded-[var(--radius)] bg-[var(--surface)] p-4 shadow-sm ring-1 transition-shadow hover:shadow-md ${
+                p.id === partituraAbertaId || p.id === destaqueId
                   ? "ring-2 ring-[var(--accent)]"
                   : "ring-[var(--border)]"
               }`}
@@ -750,6 +771,12 @@ export function PaginaColecao({
                   <PencilLine size={16} aria-hidden />
                   Abrir partitura
                 </button>
+                <BotaoImprimir
+                  titulo={p.titulo}
+                  pedido={{ partituraId: p.id }}
+                  onAviso={onAviso}
+                  onErro={onErro}
+                />
                 {confirmarExcluirPeca === p.id ? (
                   <>
                     <button

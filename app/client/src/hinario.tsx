@@ -20,6 +20,7 @@ import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import { api } from "./api";
 import { SeloEditado } from "./colecoes";
+import { BotaoImprimir } from "./botao-imprimir";
 
 const FIELDS = actionFields<typeof Actions>();
 
@@ -62,11 +63,23 @@ export function PaginaHinario({
   abrindoNumero,
   onAbrirVariante,
   abrindoVarianteId,
+  numeroDestacado,
+  varianteDestacadaId,
+  onAviso,
+  onErro,
 }: {
   onAbrir: (numero: string) => void;
   abrindoNumero: string | null;
   onAbrirVariante: (varianteId: number) => void;
   abrindoVarianteId: number | null;
+  /** Peça de onde o usuário voltou (botão Voltar): destacada na
+   * lista, com a página já aberta até ela e rolagem até o cartão.
+   * Variante destacada marca o botão dela dentro do hino. */
+  numeroDestacado?: string | null;
+  varianteDestacadaId?: number | null;
+  /** Avisos do botão Imprimir do cartão (PDF gerado / erro). */
+  onAviso?: (mensagem: string) => void;
+  onErro?: (mensagem: string) => void;
 }) {
   // buscaDigitada é o que está no campo; busca é o termo já aplicado
   // na consulta. Número: 3+ dígitos aplica na hora, 1–2 dígitos só
@@ -78,7 +91,18 @@ export function PaginaHinario({
   const [expressao, setExpressao] = useState("");
   const [tipo, setTipo] = useState<Tipo>("todos");
   const [somenteRevisao, setSomenteRevisao] = useState(false);
-  const [limite, setLimite] = useState(POR_PAGINA);
+  // Voltando de uma peça: a lista já nasce aberta até o número dela
+  // (coros ficam no fim), para o cartão destacado estar na tela.
+  const [limite, setLimite] = useState(() => {
+    if (!numeroDestacado) return POR_PAGINA;
+    if (numeroDestacado.startsWith("C-")) return 540;
+    const numero = Number(numeroDestacado);
+    return Number.isFinite(numero)
+      ? Math.max(POR_PAGINA, Math.ceil(numero / POR_PAGINA) * POR_PAGINA)
+      : POR_PAGINA;
+  });
+  const secaoRef = useRef<HTMLElement>(null);
+  const destaqueRoladoRef = useRef<string | null>(null);
   const timerBusca = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(
@@ -135,6 +159,18 @@ export function PaginaHinario({
     mutationFn: () => api.solicitarImportacaoHinario({}),
     onSuccess: () => setImportando(true),
   });
+
+  // Voltou de uma peça: rola até o cartão destacado uma vez.
+  useEffect(() => {
+    if (!numeroDestacado || !lista.data) return;
+    if (destaqueRoladoRef.current === numeroDestacado) return;
+    const elemento = secaoRef.current?.querySelector(
+      `[data-hino-numero="${numeroDestacado}"]`,
+    );
+    if (!elemento) return;
+    destaqueRoladoRef.current = numeroDestacado;
+    elemento.scrollIntoView({ block: "center" });
+  }, [numeroDestacado, lista.data]);
 
   useEffect(() => {
     if (!importando) return;
@@ -253,7 +289,7 @@ export function PaginaHinario({
   }
 
   return (
-    <section key="hinario" className="entrada-pagina">
+    <section key="hinario" ref={secaoRef} className="entrada-pagina">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="hidden font-serif text-3xl font-bold lg:block">
@@ -542,7 +578,12 @@ export function PaginaHinario({
             {dados.itens.map((item) => (
               <li
                 key={item.numero}
-                className="flex flex-col rounded-[var(--radius)] bg-[var(--surface)] p-4 shadow-sm ring-1 ring-[var(--border)] transition-shadow hover:shadow-md"
+                data-hino-numero={item.numero}
+                className={`flex scroll-mt-24 flex-col rounded-[var(--radius)] bg-[var(--surface)] p-4 shadow-sm ring-1 transition-shadow hover:shadow-md ${
+                  item.numero === numeroDestacado
+                    ? "ring-2 ring-[var(--accent)]"
+                    : "ring-[var(--border)]"
+                }`}
               >
                 <div className="flex flex-wrap items-start gap-3">
                   <span className="flex h-11 min-w-11 shrink-0 items-center justify-center rounded-2xl bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] px-1 font-serif text-base font-bold text-[var(--accent-strong)]">
@@ -556,6 +597,11 @@ export function PaginaHinario({
                       {item.compositor}
                     </p>
                   </div>
+                  {item.numero === numeroDestacado && (
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--accent)] px-2 py-0.5 text-xs font-semibold text-[var(--on-accent)]">
+                      aberta agora
+                    </span>
+                  )}
                   {item.editado && <SeloEditado />}
                   {item.revisaoNivel && (
                     <span
@@ -603,11 +649,12 @@ export function PaginaHinario({
                     Base atualizada em {formatarDataBase(item.baseAtualizadaEm)}
                   </p>
                 )}
+                <div className="mt-4 flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => onAbrir(item.numero)}
                   disabled={abrindoNumero !== null || abrindoVarianteId !== null}
-                  className="mt-4 inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2.5 font-semibold text-[var(--on-accent)] shadow-sm disabled:opacity-40"
+                  className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2.5 font-semibold text-[var(--on-accent)] shadow-sm disabled:opacity-40"
                 >
                   {abrindoNumero === item.numero ? (
                     <Loader2 size={16} className="animate-spin" aria-hidden />
@@ -620,18 +667,29 @@ export function PaginaHinario({
                       ? "Abrir principal"
                       : "Abrir partitura"}
                 </button>
+                <BotaoImprimir
+                  titulo={`${rotuloPeca(item.numero)} — ${item.titulo}`}
+                  pedido={{ numeroHinario: item.numero }}
+                  onAviso={onAviso}
+                  onErro={onErro}
+                />
+                </div>
                 {item.variantes.length > 0 && (
                   <div className="mt-2 flex flex-col gap-1.5">
                     {item.variantes.map((variante) => (
+                      <div key={variante.id} className="flex items-center gap-2">
                       <button
-                        key={variante.id}
                         type="button"
                         onClick={() => onAbrirVariante(variante.id)}
                         disabled={
                           abrindoNumero !== null || abrindoVarianteId !== null
                         }
                         aria-label={`Abrir variante ${variante.nome} do ${rotuloPeca(item.numero)}`}
-                        className="inline-flex items-center justify-center gap-2 rounded-xl border border-[var(--border)] px-4 py-2 text-sm font-medium disabled:opacity-40"
+                        className={`inline-flex flex-1 items-center justify-center gap-2 rounded-xl border px-4 py-2 text-sm font-medium disabled:opacity-40 ${
+                          variante.id === varianteDestacadaId
+                            ? "border-[var(--accent)] ring-2 ring-[var(--accent)]"
+                            : "border-[var(--border)]"
+                        }`}
                       >
                         {abrindoVarianteId === variante.id ? (
                           <Loader2 size={15} className="animate-spin" aria-hidden />
@@ -640,6 +698,14 @@ export function PaginaHinario({
                         )}
                         Variante: {variante.nome}
                       </button>
+                      <BotaoImprimir
+                        titulo={`${rotuloPeca(item.numero)} — ${item.titulo} · Variante: ${variante.nome}`}
+                        pedido={{ varianteId: variante.id }}
+                        onAviso={onAviso}
+                        onErro={onErro}
+                        className="shrink-0 rounded-xl border border-[var(--accent)] p-2 text-[var(--accent-strong)] disabled:opacity-40"
+                      />
+                      </div>
                     ))}
                   </div>
                 )}

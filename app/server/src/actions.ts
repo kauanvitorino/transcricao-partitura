@@ -1595,6 +1595,125 @@ export const Actions = {
     },
   }),
 
+  obterParaImpressao: defineAction({
+    description:
+      "Devolve título, MusicXML e cabeçalho (autor, andamento e detalhes) de uma peça só para imprimir/salvar em PDF direto do cartão da lista, sem abrir a partitura e sem criar cópia: partituraId para peça salva (Minhas transcrições/coleção), numeroHinario para a principal do Hinário 5 (a cópia editada, se houver, senão a principal da base) ou varianteId para uma variante nomeada (a cópia dela, se houver). Informe exatamente um dos três.",
+    request: z.object({
+      partituraId: z.number().int().positive().optional(),
+      numeroHinario: z.string().trim().min(1).max(10).optional(),
+      varianteId: z.number().int().positive().optional(),
+    }),
+    response: z.object({
+      titulo: z.string(),
+      musicxml: z.string(),
+      autor: z.string().nullable(),
+      andamento: z.string().nullable(),
+      detalhes: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const pedidos = [args.partituraId, args.numeroHinario, args.varianteId].filter(
+        (v) => v !== undefined,
+      );
+      if (pedidos.length !== 1) {
+        throw new Error("Informe uma única peça para imprimir.");
+      }
+      const db = ctx.db<typeof schema>();
+      const cabecalhoHinario = (meta: {
+        numero: string;
+        compositor: string;
+        bpmFaixa: string;
+        tonalidade: string;
+        ocasiao: string;
+        expressao: string;
+      }) => ({
+        autor: meta.compositor,
+        andamento:
+          meta.bpmFaixa === "Não confirmado"
+            ? "BPM não confirmado"
+            : `BPM ${meta.bpmFaixa}`,
+        detalhes: `${
+          meta.numero.startsWith("C-")
+            ? `Coro ${meta.numero.slice(2)}`
+            : `Hino ${meta.numero}`
+        } do Hinário 5 · ${meta.tonalidade} · ${meta.ocasiao} · ${meta.expressao}`,
+      });
+      const semCabecalho = { autor: null, andamento: null, detalhes: null };
+
+      if (args.partituraId !== undefined) {
+        const [row] = await db
+          .select()
+          .from(schema.partituras)
+          .where(eq(schema.partituras.id, args.partituraId))
+          .limit(1);
+        if (!row) throw new Error("Transcrição não encontrada.");
+        const meta = await metaHinarioDaPartitura(ctx, row);
+        return {
+          titulo: row.titulo,
+          musicxml: normalizarMusicxml(row.musicxml),
+          ...(meta ? cabecalhoHinario(meta) : semCabecalho),
+        };
+      }
+
+      if (args.numeroHinario !== undefined) {
+        const [peca] = await db
+          .select()
+          .from(schema.hinario)
+          .where(eq(schema.hinario.numero, args.numeroHinario))
+          .limit(1);
+        if (!peca) {
+          throw new Error("Peça não encontrada na biblioteca do Hinário 5.");
+        }
+        // Imprime o que o cartão abre: a cópia com as edições do
+        // usuário, se houver; senão a principal — sem criar cópia.
+        const [copia] = await db
+          .select()
+          .from(schema.partituras)
+          .where(
+            and(
+              eq(schema.partituras.origem, "hinario"),
+              eq(schema.partituras.hinarioNumero, peca.numero),
+              isNull(schema.partituras.hinarioVarianteId),
+            ),
+          )
+          .orderBy(desc(schema.partituras.updatedAt))
+          .limit(1);
+        return {
+          titulo: copia?.titulo ?? tituloPadraoHinario(peca),
+          musicxml: normalizarMusicxml(copia?.musicxml ?? peca.musicxml),
+          ...cabecalhoHinario(peca),
+        };
+      }
+
+      const [variante] = await db
+        .select()
+        .from(schema.hinarioVariantes)
+        .where(eq(schema.hinarioVariantes.id, args.varianteId ?? 0))
+        .limit(1);
+      if (!variante) throw new Error("Variante não encontrada.");
+      const [copia] = await db
+        .select()
+        .from(schema.partituras)
+        .where(eq(schema.partituras.hinarioVarianteId, variante.id))
+        .orderBy(desc(schema.partituras.updatedAt))
+        .limit(1);
+      const [principal] = await db
+        .select()
+        .from(schema.hinario)
+        .where(eq(schema.hinario.numero, variante.numero))
+        .limit(1);
+      return {
+        titulo:
+          copia?.titulo ??
+          tituloCopiaVariante(
+            { numero: variante.numero, titulo: variante.titulo },
+            variante.nome,
+          ),
+        musicxml: normalizarMusicxml(copia?.musicxml ?? variante.musicxml),
+        ...(principal ? cabecalhoHinario(principal) : semCabecalho),
+      };
+    },
+  }),
+
   salvarPartitura: defineAction({
     description:
       "Salva as edições (título e MusicXML) de uma transcrição existente. Na cópia de uma variante do Hinário 5, atualiza só a variante — a principal e a marca de incerteza dela não mudam.",

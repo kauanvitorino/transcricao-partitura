@@ -74,6 +74,10 @@
   button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"], [type="range"]) {
     min-height: 2.25rem;
   }
+  /* sem zoom de toque duplo nos controles: zoom é só o da folha */
+  button, a, select, summary, input, label {
+    touch-action: manipulation;
+  }
   input[type="range"] {
     min-height: 1.75rem;
     cursor: pointer;

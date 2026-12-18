@@ -347,3 +347,26 @@ importação — importar tem que vir certo, não é conserto no editor depois.
   altura já falharam aplicando só na última.
 - Nunca declarar revisado o que não foi lido nota a nota; incerteza vira
   marca visível para o Kauan arrumar, não chute.
+
+## 9. Fechamento de 18/12/2026 (teste regressivo aprovado)
+
+- **Botão Voltar** na barra da partitura (Tocar e Editar), com tooltip do
+  destino: abre direto a coleção a que a peça pertence (Hinário 5, coleção
+  do usuário ou Minhas transcrições para avulsa; variante volta ao hino
+  dela), com a peça destacada e a lista rolada até ela.
+- **Imprimir nos cards** (Minhas transcrições, coleções, Hinário 5 e
+  variantes): mesmo PDF A4 da tela da partitura, direto do card sem abrir;
+  no Hinário imprime a cópia editada se houver, sem criar cópia nova.
+- **Rolagem do player restaurada**: no modo Tocar a folha acompanha
+  sozinha, sistema tocando no topo da faixa visível, nunca atrás do
+  player; clicar num compasso pula pra lá com a rolagem atrás. A causa da
+  regressão era rolar a janela quando quem rola é a raiz fixa do app.
+- **Zoom só da folha, 50%–300%**: botões +/−, percentual e pinça sobre a
+  partitura; toolbox, barra e player ficam no tamanho normal — zoom da
+  página inteira bagunça o app e não é o caminho. Clique, seleção e
+  arrasto precisos em qualquer zoom, com respiro no fim da folha.
+- **Fermata conferida**: valor da nota + 3 tempos/movimentos fixos
+  (semínima = 4, mínima = 5, colcheia = 3,5), nunca 3× o valor; outras
+  vozes e o metrônomo esperam juntos.
+- Teste regressivo completo aprovado pelo Kauan em 18/12/2026; este é o
+  estado do check-in final do dia no GitHub (só código e documentação).
